@@ -1,0 +1,15 @@
+app:
+  log_level: ${LOG_LEVEL:-INFO}
+  output_dir: ${OUTPUT_DIR:-output}
+  host: 127.0.0.1
+  port: ${PORT:-8765}
+  open_browser: true
+flows:
+  scan:
+    input_path: ${TARGET_PDF_PATH}
+    dpi: 180
+    max_image_side: 3200
+    max_tokens: 16000
+    retries: 1
+    transfer_days: 1
+    confidence_threshold: 0.85

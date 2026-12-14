@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="api-token" content="__API_TOKEN__" />
+    <title>BankScanExtractor · 银行流水核对台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="首页"
+        ><span class="brand-icon">B<span>↗</span></span
+        ><span>BankScan<small>银行扫描流水工作台</small></span></a
+      >
+      <div class="nav-label">工作空间</div>
+      <nav aria-label="主要导航">
+        <button class="nav active" data-view="overview">
+          <span>▣</span>识别任务
+        </button>
+        <button class="nav" data-view="transactions">
+          <span>≡</span>流水核对 <b id="pending-count">0</b>
+        </button>
+        <button class="nav" data-view="links"><span>⇄</span>转账关联</button>
+        <button class="nav" data-view="history"><span>◷</span>处理记录</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="local-label"><i></i> 本地数据 · 本地推理</div>
+        <p>原始文件保持不变<br />修改与处理记录保存在本机</p>
+        <button id="shutdown" class="quiet">关闭工作台服务 ↗</button>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div class="breadcrumb">
+          工作空间 <span>/</span> <strong id="view-name">识别任务</strong>
+        </div>
+        <div class="header-right">
+          <span id="ai-status" class="badge">正在检查本地 AI</span
+          ><button id="refresh" class="button subtle">↻ 刷新</button>
+        </div>
+      </header>
+      <section class="page-heading">
+        <div>
+          <div class="eyebrow">BANK STATEMENT WORKSPACE</div>
+          <h1 id="heading">让每一笔流水，有据可查。</h1>
+          <p id="subtitle">从扫描件提取结构化流水，在原页旁完成核对。</p>
+        </div>
+        <button id="export" class="button">↓ 导出流水 JSONL</button>
+      </section>
+      <div id="notice" role="status" hidden></div>
+      <section id="view-overview" class="view">
+        <div class="metrics">
+          <article>
+            <span>符合规则的文件</span><strong id="file-count">—</strong
+            ><small>仅处理指定命名的银行 PDF</small>
+          </article>
+          <article>
+            <span>已保存流水</span><strong id="row-count">0</strong
+            ><small>完整账号与来源页码</small>
+          </article>
+          <article>
+            <span>待人工核对</span><strong id="review-count">0</strong
+            ><small>原页与识别结果并排查看</small>
+          </article>
+          <article>
+            <span>转账关联</span><strong id="link-count">0</strong
+            ><small>以账号证据匹配双向流水</small>
+          </article>
+        </div>
+        <section class="task-card">
+          <div class="task-top">
+            <div>
+              <span class="section-kicker">识别工作流</span>
+              <h2 id="task-title">准备开始识别</h2>
+              <p id="task-message">逐页保存结果，重复文件自动跳过。</p>
+            </div>
+            <span id="task-badge" class="badge blue">就绪</span>
+          </div>
+          <div class="progress-track"><div id="progress"></div></div>
+          <div class="task-bottom">
+            <span id="task-detail">已完成 0 / 0 页</span>
+            <div class="actions">
+              <button id="stop" class="button" disabled>停止识别</button
+              ><button id="start" class="button primary">
+                开始 / 继续识别 →
+              </button>
+            </div>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <h2>待处理文件</h2>
+              <p>仅扫描目标目录这一层，子目录不会读取。</p>
+            </div>
+            <span class="muted">按内容 SHA-256 跳过重复文件</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>文件名称</th>
+                  <th>银行</th>
+                  <th>页进度</th>
+                  <th>处理状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="files"></tbody>
+            </table>
+          </div>
+          <div id="ignored" class="panel-foot"></div>
+        </section>
+        <div class="info-row">
+          <span>01　扫描与筛选</span><span>→</span><span>02　本地视觉识别</span
+          ><span>→</span><span>03　逐页核对</span><span>→</span
+          ><span>04　JSONL 留存</span>
+        </div>
+      </section>
+      <section id="view-transactions" class="view" hidden>
+        <div class="filters">
+          <input
+            id="search"
+            type="search"
+            placeholder="搜索姓名、完整账号、摘要或金额…"
+            aria-label="搜索流水"
+          /><select id="bank-filter" aria-label="筛选银行">
+            <option value="">全部银行</option></select
+          ><select id="direction-filter" aria-label="筛选收支">
+            <option value="">全部收支</option>
+            <option value="inflow">收入</option>
+            <option value="outflow">支出</option>
+            <option value="unknown">方向待核对</option></select
+          ><select id="review-filter" aria-label="筛选核对状态">
+            <option value="">全部记录</option>
+            <option value="pending">待核对</option>
+            <option value="verified">已核对</option>
+            <option value="excluded">已排除</option>
+          </select>
+        </div>
+        <section class="panel">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>日期 / 银行</th>
+                  <th>本方户名 / 账号</th>
+                  <th>对方户名 / 账号</th>
+                  <th>金额</th>
+                  <th>摘要</th>
+                  <th>核对状态</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="transactions"></tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <span id="result-count"></span>
+            <div>
+              <button id="prev" class="button subtle">上一页</button
+              ><span id="page-number"></span
+              ><button id="next" class="button subtle">下一页</button>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="view-links" class="view" hidden>
+        <div class="section-note">
+          相同金额与币种、日期相近，且至少一侧对方账号吻合才生成关联。双方账号互证且候选唯一时自动匹配，仍可人工确认或排除。
+        </div>
+        <div id="links"></div>
+      </section>
+      <section id="view-history" class="view" hidden>
+        <div class="history-toolbar">
+          <h2>持久化处理与修订记录</h2>
+          <div class="actions">
+            <button class="button subtle" data-download="processing">
+              导出处理记录</button
+            ><button class="button subtle" data-download="corrections">
+              导出修订记录</button
+            ><button class="button subtle" data-download="transfer_links">
+              导出关联
+            </button>
+          </div>
+        </div>
+        <section class="panel"><div id="history"></div></section>
+      </section>
+      <footer>
+        BankScanExtractor
+        <span>扫描件识别结果需要人工核对 · 数据仅保存在本机</span>
+      </footer>
+    </main>
+    <dialog id="review-dialog">
+      <div class="review-header">
+        <div>
+          <strong id="review-title">原页核对</strong
+          ><small id="review-source"></small>
+        </div>
+        <button id="close-review" class="button subtle">关闭 ✕</button>
+      </div>
+      <div class="review-layout">
+        <section class="source-pane">
+          <div class="source-toolbar">
+            <label
+              >PDF 页码
+              <select id="source-page"></select
+            ></label>
+            <div class="actions">
+              <button id="zoom-out" class="button subtle" aria-label="缩小">
+                −</button
+              ><span id="zoom-label">100%</span
+              ><button id="zoom-in" class="button subtle" aria-label="放大">
+                ＋
+              </button>
+            </div>
+          </div>
+          <div id="source-scroll">
+            <p id="image-status">正在载入原页…</p>
+            <img id="source-image" alt="银行流水扫描原页" hidden />
+          </div>
+        </section>
+        <section class="edit-pane">
+          <div class="page-tools">
+            <p id="page-note"></p>
+            <label
+              >本页流水
+              <select id="page-records">
+                <option value="">选择记录</option>
+              </select></label
+            ><button id="add-record" class="button subtle">
+              ＋ 手工补录本页流水
+            </button>
+            <details>
+              <summary>本页 AI 原始输出 / 失败信息</summary>
+              <pre id="page-raw"></pre>
+            </details>
+          </div>
+          <div id="no-record" class="empty">
+            选择流水后，可在这里修改识别字段。
+          </div>
+          <form id="edit-form" hidden>
+            <div class="form-intro">
+              <h2>核对并修正</h2>
+              <span id="record-status" class="badge"></span>
+            </div>
+            <p class="form-hint">
+              以左侧原件为准。空白字段保持空白，不确定时先保存。
+            </p>
+            <div id="edit-fields" class="form-grid"></div>
+            <div id="record-warnings" class="warnings"></div>
+            <details>
+              <summary>查看 AI 原始识别内容</summary>
+              <pre id="raw-record"></pre>
+            </details>
+            <details>
+              <summary>查看人工修订记录</summary>
+              <div id="record-history"></div>
+            </details>
+            <p id="save-message" role="status"></p>
+            <div class="save-bar">
+              <button id="exclude-record" type="button" class="button subtle">
+                排除此条
+              </button>
+              <button id="save" type="submit" class="button">保存修改</button
+              ><button id="verify" type="button" class="button primary">
+                保存并标记已核对
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </dialog>
+  </body>
+</html>

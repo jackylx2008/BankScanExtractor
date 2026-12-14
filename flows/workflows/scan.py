@@ -1,0 +1,201 @@
+"""文件扫描、逐页识别、增量恢复与取消。"""
+from __future__ import annotations
+
+import copy
+import threading
+
+from flows.context import AppContext
+from flows.modules.local_ai import Cancelled, LocalAI, parse_response
+from flows.modules.pdf_source import discover, page_count, render_page
+from flows.modules.storage import now
+from flows.modules.transactions import normalize
+from logging_config import get_logger
+
+logger = get_logger(__name__)
+
+
+class ScanWorkflow:
+    def __init__(self, ctx: AppContext):
+        self.ctx = ctx
+        self.repo = ctx.repository
+        self.ai = LocalAI(ctx.settings)
+        self.cancel = threading.Event()
+        self.lock = threading.RLock()
+        self.thread = None
+        self.state = {"running": False, "phase": "idle", "message": "准备就绪", "completed": 0,
+                      "total": 0, "current_file": "", "current_page": 0, "errors": 0, "skipped": 0}
+
+    def status(self) -> dict:
+        with self.lock:
+            return copy.deepcopy(self.state)
+
+    def update(self, **kwargs) -> None:
+        with self.lock:
+            self.state.update(kwargs)
+
+    def inventory(self) -> dict:
+        files, ignored = discover(self.ctx.settings.input_dir)
+        known = {r["file_id"]: r for r in self.repo.of_type("file")}
+        warning_pages = [p for p in self.repo.of_type("page") if p.get("warnings")]
+        seen = set()
+        items = []
+        for file in files:
+            duplicate = file["file_id"] in seen
+            seen.add(file["file_id"])
+            old = known.get(file["file_id"], {})
+            try:
+                count = old.get("page_count") or page_count(file["path"])
+                error = old.get("error", "")
+            except Exception:
+                count, error = 0, "PDF 无法打开或已加密"
+            items.append({k: v for k, v in file.items() if k != "path"} | {
+                "status": "duplicate" if duplicate else old.get("status", "new"),
+                "page_count": count, "done_pages": old.get("done_pages", 0), "error": error,
+                "warning_pages": sum(p["file_id"] == file["file_id"] for p in warning_pages)})
+        return {"files": items, "ignored": ignored}
+
+    def source_path(self, file_id: str):
+        if len(file_id) != 64:
+            raise KeyError("文件标识错误")
+        # 只返回经过文件名筛选且内容 hash 仍匹配的当前输入，不能经 HTTP 访问任意路径。
+        file = next((f for f in discover(self.ctx.settings.input_dir)[0] if f["file_id"] == file_id), None)
+        if file is None:
+            raise KeyError("原 PDF 已移动或内容已改变")
+        return file["path"]
+
+    def start(self) -> None:
+        with self.lock:
+            if self.state["running"]:
+                raise ValueError("识别任务正在运行")
+            self.cancel.clear()
+            self.state.update(running=True, phase="preparing", message="正在扫描目标目录", errors=0,
+                              completed=0, total=0, skipped=0, current_file="", current_page=0)
+            self.thread = threading.Thread(target=self.run, name="pdf-scan", daemon=True)
+            self.thread.start()
+
+    def stop(self) -> None:
+        self.cancel.set()
+        if self.status()["running"]:
+            self.update(message="正在停止；当前 AI 请求返回后停止，已完成页已保存")
+
+    def run(self) -> None:
+        try:
+            files, ignored = discover(self.ctx.settings.input_dir)
+            self.repo.event(action="scan_started", selected=len(files), ignored=ignored)
+            known = {r["file_id"]: r for r in self.repo.of_type("file")}
+            seen, pending = set(), []
+            skipped = 0
+            for file in files:
+                if file["file_id"] in seen or known.get(file["file_id"], {}).get("status") == "done":
+                    skipped += 1
+                    self.repo.event(action="duplicate_skipped", file_id=file["file_id"], name=file["name"])
+                    continue
+                seen.add(file["file_id"])
+                try:
+                    file["page_count"] = page_count(file["path"])
+                    pending.append(file)
+                except Exception:
+                    self.repo.upsert({"type": "file", **{k: v for k, v in file.items() if k != "path"},
+                                      "status": "failed", "error": "PDF 无法打开或已加密", "at": now()}, "file_id")
+                    self.update(errors=self.status()["errors"] + 1)
+            done = {(p["file_id"], p["page_number"]) for p in self.repo.of_type("page") if p["status"] == "done"}
+            cached = {(p["file_id"], p["page_number"]): p.get("raw_response", "")
+                      for p in self.repo.of_type("page") if p["status"] == "failed"}
+            total = sum(f["page_count"] for f in pending)
+            completed = sum((f["file_id"], p) in done for f in pending for p in range(1, f["page_count"] + 1))
+            self.update(total=total, completed=completed, skipped=skipped)
+            if pending and completed < total:
+                self.update(phase="starting_ai", message="正在连接或启动本地视觉模型")
+                self.ai.ensure_ready(self.cancel)
+            for file in pending:
+                if self.cancel.is_set():
+                    raise Cancelled()
+                record = {"type": "file", **{k: v for k, v in file.items() if k != "path"},
+                          "status": "processing", "at": now(), "done_pages": 0, "error": ""}
+                self.repo.upsert(record, "file_id")
+                for number in range(1, file["page_count"] + 1):
+                    if self.cancel.is_set():
+                        record.update(status="partial", at=now())
+                        self.repo.upsert(record, "file_id")
+                        raise Cancelled()
+                    if (file["file_id"], number) in done:
+                        record["done_pages"] += 1
+                        continue
+                    self.update(phase="recognizing", current_file=file["name"], current_page=number,
+                                message=f"正在识别第 {number}/{file['page_count']} 页")
+                    error = ""
+                    error_raw = ""
+                    for attempt in range(int(self.ctx.settings.scan.get("retries", 1)) + 1):
+                        if self.cancel.is_set():
+                            raise Cancelled()
+                        try:
+                            raw_text = cached.pop((file["file_id"], number), "")
+                            data = None
+                            if raw_text:
+                                try:
+                                    data = parse_response(raw_text)
+                                except (ValueError, TypeError):
+                                    pass
+                            if data is None:
+                                png = render_page(file["path"], number, int(self.ctx.settings.scan["dpi"]),
+                                                  int(self.ctx.settings.scan["max_image_side"]))
+                                data, raw_text = self.ai.recognize(png)
+                            if self.cancel.is_set():
+                                raise Cancelled()
+                            rows = [normalize(raw, file, number, i + 1, float(self.ctx.settings.scan["confidence_threshold"]))
+                                    for i, raw in enumerate(data["transactions"])]
+                            for row in rows:
+                                row["recognition_warnings"] += [str(w) for w in data.get("warnings", [])]
+                                row["warnings"] = sorted(set(row["warnings"] + row["recognition_warnings"]))
+                            self.repo.save_page(file["file_id"], number, rows, status="done", page_type=data["page_type"],
+                                                declared_row_count=data["declared_row_count"], raw_response=raw_text,
+                                                extracted_row_count=len(rows), warnings=data.get("warnings", []))
+                            record["done_pages"] += 1
+                            self.update(completed=self.status()["completed"] + 1)
+                            error = ""
+                            break
+                        except Cancelled:
+                            raise
+                        except Exception as exc:
+                            error_raw = getattr(exc, "raw_response", "")
+                            error = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "本页解析或写入失败，请检查本地服务与输出目录"
+                            logger.warning("页面识别失败：第 %s 页，尝试 %s，%s", number, attempt + 1, error)
+                            if self.cancel.wait(1):
+                                raise Cancelled()
+                    if error:
+                        self.repo.save_page(file["file_id"], number, [], status="failed", error=error, raw_response=error_raw)
+                        self.update(errors=self.status()["errors"] + 1)
+                    self.repo.upsert(record, "file_id")
+                record.update(status="done" if record["done_pages"] == file["page_count"] else "partial", at=now())
+                self.repo.upsert(record, "file_id")
+            errors = self.status()["errors"]
+            self.update(phase="partial" if errors else "done", message="本次识别结束；失败页可点击重试" if errors else "识别完成，结果已保存，可开始核对")
+            self.repo.event(action="scan_finished", errors=errors, completed=self.status()["completed"], skipped=skipped)
+        except Cancelled:
+            self.update(phase="cancelled", message="已停止，继续识别将从未完成页恢复")
+            self.repo.event(action="scan_cancelled")
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "处理失败，请检查配置、文件权限与本地 AI"
+            self.update(phase="failed", message=message)
+            try:
+                self.repo.event(action="scan_failed", error=message)
+            except OSError:
+                logger.error("无法保存失败事件，请检查输出目录权限")
+            logger.error("扫描工作流失败：%s（%s）", message, type(exc).__name__)
+        finally:
+            try:
+                for record in self.repo.of_type("file"):
+                    if record["status"] == "processing":
+                        record.update(status="partial", at=now())
+                        self.repo.upsert(record, "file_id")
+            except OSError:
+                logger.error("无法更新文件处理状态；已保存页面将在下次启动时恢复")
+            finally:
+                self.update(running=False)
+
+    def close(self) -> None:
+        self.stop()
+        # 先终止本应用启动的服务，解除可能正在等待的推理；不触碰用户预先启动的服务。
+        self.ai.close()
+        if self.thread:
+            self.thread.join(timeout=float(self.ctx.settings.env.get("LLAMACPP_TIMEOUT_SEC", "180")) + 5)
