@@ -101,7 +101,7 @@ def test_bank_normalization_upgrade_preserves_raw(tmp_path):
     assert upgraded["raw_record"] == row["raw_record"]
 
 
-@pytest.mark.parametrize("value", ["nan", "Infinity", "1.234", "abc", "1e6"])
+@pytest.mark.parametrize("value", ["nan", "Infinity", "1.234", "abc", "1e6", "1,2", "12,34.50"])
 def test_invalid_money_retained_in_raw(value):
     row = record(amount=value)
     assert row["amount"] == "" and row["raw_record"]["amount"] == value

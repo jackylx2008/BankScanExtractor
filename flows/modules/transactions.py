@@ -30,11 +30,12 @@ def account_number(value) -> str:
 
 
 def money(value) -> str:
-    text = str(value if value is not None else "").strip().replace(",", "").replace("，", "")
+    text = str(value if value is not None else "").strip().replace("，", ",")
     if not text:
         return ""
-    if not re.fullmatch(r"[+-]?\d+(?:\.\d{1,2})?", text):
+    if not re.fullmatch(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?", text):
         raise ValueError("金额应为最多两位小数的数字")
+    text = text.replace(",", "")
     try:
         number = Decimal(text)
         if not number.is_finite():
