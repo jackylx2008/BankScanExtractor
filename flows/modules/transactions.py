@@ -90,7 +90,8 @@ def derive(row: dict, strict: bool = False) -> dict:
 
 def normalize(raw: dict, file: dict, page: int, index: int, threshold: float) -> dict:
     value = {k: raw.get(k, "") for k in FIELDS}
-    value["bank_name"] = value["bank_name"] or file["bank_name"]
+    # 文件名已由用户指定银行，优先采用它，避免将扫描页上的支行名当成银行主体。
+    value["bank_name"] = file["bank_name"]
     value["recognition_warnings"] = [str(w) for w in raw.get("warnings", [])] if isinstance(raw.get("warnings", []), list) else []
     try:
         confidence = max(0., min(1., float(raw.get("confidence", 0))))

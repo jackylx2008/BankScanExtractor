@@ -77,6 +77,12 @@ def test_normalization_no_guess_and_precision():
     assert json.loads(row["account_key"]) == ["示例银行", "示例户名", "001234567890"]
 
 
+def test_bank_identity_uses_filename_not_branch_ocr():
+    row = record(bank_name="示例支行")
+    assert row["bank_name"] == "示例银行"
+    assert row["raw_record"]["bank_name"] == "示例支行"
+
+
 @pytest.mark.parametrize("value", ["nan", "Infinity", "1.234", "abc", "1e6"])
 def test_invalid_money_retained_in_raw(value):
     row = record(amount=value)
