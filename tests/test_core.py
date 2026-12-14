@@ -10,7 +10,7 @@ from flows.context import AppContext
 from flows.gui.server import create_server
 from flows.modules.config_loader import Settings, expand, load_settings
 from flows.modules.instance_lock import InstanceLock
-from flows.modules.local_ai import parse_response
+from flows.modules.local_ai import LocalAI, RECOGNITION_VERSION, parse_response
 from flows.modules.pdf_source import discover
 from flows.modules.storage import Repository
 from flows.modules.transactions import normalize
@@ -221,7 +221,7 @@ def test_failed_cached_response_can_recover_with_warnings(tmp_path):
     ctx = context(tmp_path, 1)
     file = discover(ctx.settings.input_dir)[0][0]
     text = json.dumps({"complete": True, "transactions": [raw()], "declared_row_count": 2, "page_type": "transactions"})
-    ctx.repository.save_page(file["file_id"], 1, [], status="failed", raw_response=text)
+    ctx.repository.save_page(file["file_id"], 1, [], status="failed", raw_response=text, recognition_version=RECOGNITION_VERSION)
     workflow = ScanWorkflow(ctx)
     fake = FakeAI()
     workflow.ai = fake
@@ -229,6 +229,34 @@ def test_failed_cached_response_can_recover_with_warnings(tmp_path):
     assert fake.calls == 0
     assert workflow.status()["phase"] == "done"
     assert "row_count_mismatch" in ctx.repository.of_type("transaction")[0]["warnings"]
+
+
+def test_vision_requests_disable_cache_and_have_distinct_prefixes(tmp_path, monkeypatch):
+    ai = LocalAI(context(tmp_path, 1).settings)
+    payloads = []
+
+    def response(endpoint, payload, timeout):
+        payloads.append(payload)
+        content = json.dumps({"complete": True, "transactions": [raw()], "declared_row_count": 1, "page_type": "transactions"})
+        return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+
+    monkeypatch.setattr(ai, "_request", response)
+    ai.recognize(b"image-one")
+    ai.recognize(b"image-two")
+    assert all(p["cache_prompt"] is False for p in payloads)
+    assert payloads[0]["messages"][1]["content"][0] != payloads[1]["messages"][1]["content"][0]
+
+
+def test_recognition_upgrade_archives_old_results_and_protects_edits(tmp_path):
+    repo = Repository(tmp_path)
+    row = record()
+    repo.save_page(row["file_id"], 1, [row], status="done", recognition_version=1)
+    new_row = record(amount="200.00")
+    repo.save_page(row["file_id"], 1, [new_row], status="done", recognition_version=2)
+    assert repo.of_type("page_archive")[0]["transactions"][0]["amount"] == "100.00"
+    repo.edit(new_row["transaction_id"], {"amount": "300.00"}, 0, False)
+    with pytest.raises(ValueError, match="不可覆盖"):
+        repo.save_page(row["file_id"], 1, [], status="done", recognition_version=3)
 
 
 def test_workflow_single_page_failure_resume_and_skip(tmp_path):

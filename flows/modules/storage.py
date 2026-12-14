@@ -94,7 +94,8 @@ class Repository:
         self.export_error = False
         exports = {}
         for kind, filename in (("transaction", "transactions"), ("file", "processing"),
-                               ("page", "pages"), ("correction", "corrections"), ("event", "events")):
+                               ("page", "pages"), ("correction", "corrections"), ("event", "events"),
+                               ("page_archive", "recognition_history")):
             exports[filename] = [r for r in self.rows if r["type"] == kind
                                  and (kind != "transaction" or r["review_status"] != "excluded")]
         exports["transfer_links"] = self._links()
@@ -118,14 +119,21 @@ class Repository:
 
     def save_page(self, file_id: str, number: int, transactions: list[dict], **metadata) -> None:
         with self.lock:
-            if any(r["type"] == "page" and r["file_id"] == file_id and r["page_number"] == number
-                   and r["status"] == "done" for r in self.rows):
-                raise ValueError("已完成页不可覆盖，请保留人工核对结果")
+            old_page = next((r for r in self.rows if r["type"] == "page" and r["file_id"] == file_id
+                             and r["page_number"] == number and r["status"] == "done"), None)
+            old_rows = [r for r in self.rows if r["type"] == "transaction" and r["file_id"] == file_id and r["page_number"] == number]
+            archive = []
+            if old_page:
+                protected = any(r["revision"] > 0 or r["review_status"] != "pending" or r.get("raw_record", {}).get("manual_entry") for r in old_rows)
+                if old_page.get("recognition_version", 0) == metadata.get("recognition_version", 0) or protected:
+                    raise ValueError("已完成页不可覆盖，请保留人工核对结果")
+                archive = [{"type": "page_archive", "file_id": file_id, "page_number": number, "at": now(),
+                            "reason": "recognition_version_upgrade", "page": old_page, "transactions": old_rows}]
             rows = [r for r in self.rows if not (r["type"] in ("page", "transaction")
                     and r["file_id"] == file_id and r["page_number"] == number)]
             page = {"type": "page", "page_id": f"{file_id}:{number}", "file_id": file_id,
                     "page_number": number, "at": now(), **metadata}
-            self._commit(rows + transactions + [page])
+            self._commit(rows + transactions + [page] + archive)
 
     def edit(self, transaction_id: str, changes: dict, revision: int, verified: bool) -> dict:
         if set(changes) - set(FIELDS):

@@ -5,7 +5,7 @@ import copy
 import threading
 
 from flows.context import AppContext
-from flows.modules.local_ai import Cancelled, LocalAI, parse_response
+from flows.modules.local_ai import Cancelled, LocalAI, RECOGNITION_VERSION, parse_response
 from flows.modules.pdf_source import discover, page_count, render_page
 from flows.modules.storage import now
 from flows.modules.transactions import normalize
@@ -86,7 +86,8 @@ class ScanWorkflow:
             seen, pending = set(), []
             skipped = 0
             for file in files:
-                if file["file_id"] in seen or known.get(file["file_id"], {}).get("status") == "done":
+                old = known.get(file["file_id"], {})
+                if file["file_id"] in seen or (old.get("status") == "done" and old.get("recognition_version") == RECOGNITION_VERSION):
                     skipped += 1
                     self.repo.event(action="duplicate_skipped", file_id=file["file_id"], name=file["name"])
                     continue
@@ -98,9 +99,12 @@ class ScanWorkflow:
                     self.repo.upsert({"type": "file", **{k: v for k, v in file.items() if k != "path"},
                                       "status": "failed", "error": "PDF 无法打开或已加密", "at": now()}, "file_id")
                     self.update(errors=self.status()["errors"] + 1)
-            done = {(p["file_id"], p["page_number"]) for p in self.repo.of_type("page") if p["status"] == "done"}
+            protected = {(r["file_id"], r["page_number"]) for r in self.repo.of_type("transaction")
+                         if r["revision"] > 0 or r["review_status"] != "pending" or r.get("raw_record", {}).get("manual_entry")}
+            done = {(p["file_id"], p["page_number"]) for p in self.repo.of_type("page") if p["status"] == "done"
+                    and (p.get("recognition_version") == RECOGNITION_VERSION or (p["file_id"], p["page_number"]) in protected)}
             cached = {(p["file_id"], p["page_number"]): p.get("raw_response", "")
-                      for p in self.repo.of_type("page") if p["status"] == "failed"}
+                      for p in self.repo.of_type("page") if p["status"] == "failed" and p.get("recognition_version") == RECOGNITION_VERSION}
             total = sum(f["page_count"] for f in pending)
             completed = sum((f["file_id"], p) in done for f in pending for p in range(1, f["page_count"] + 1))
             self.update(total=total, completed=completed, skipped=skipped)
@@ -111,7 +115,7 @@ class ScanWorkflow:
                 if self.cancel.is_set():
                     raise Cancelled()
                 record = {"type": "file", **{k: v for k, v in file.items() if k != "path"},
-                          "status": "processing", "at": now(), "done_pages": 0, "error": ""}
+                          "status": "processing", "at": now(), "done_pages": 0, "error": "", "recognition_version": RECOGNITION_VERSION}
                 self.repo.upsert(record, "file_id")
                 for number in range(1, file["page_count"] + 1):
                     if self.cancel.is_set():
@@ -149,7 +153,8 @@ class ScanWorkflow:
                                 row["warnings"] = sorted(set(row["warnings"] + row["recognition_warnings"]))
                             self.repo.save_page(file["file_id"], number, rows, status="done", page_type=data["page_type"],
                                                 declared_row_count=data["declared_row_count"], raw_response=raw_text,
-                                                extracted_row_count=len(rows), warnings=data.get("warnings", []))
+                                                extracted_row_count=len(rows), warnings=data.get("warnings", []),
+                                                recognition_version=RECOGNITION_VERSION)
                             record["done_pages"] += 1
                             self.update(completed=self.status()["completed"] + 1)
                             error = ""
@@ -163,7 +168,8 @@ class ScanWorkflow:
                             if self.cancel.wait(1):
                                 raise Cancelled()
                     if error:
-                        self.repo.save_page(file["file_id"], number, [], status="failed", error=error, raw_response=error_raw)
+                        self.repo.save_page(file["file_id"], number, [], status="failed", error=error, raw_response=error_raw,
+                                            recognition_version=RECOGNITION_VERSION)
                         self.update(errors=self.status()["errors"] + 1)
                     self.repo.upsert(record, "file_id")
                 record.update(status="done" if record["done_pages"] == file["page_count"] else "partial", at=now())
