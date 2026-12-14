@@ -83,6 +83,24 @@ def test_bank_identity_uses_filename_not_branch_ocr():
     assert row["raw_record"]["bank_name"] == "示例支行"
 
 
+def test_mixed_bank_pdf_uses_explicit_page_bank():
+    row = record(bank_name="中国工商银行北京示例支行")
+    assert row["bank_name"] == "工商银行"
+    assert "bank_file_mismatch" in row["warnings"]
+
+
+def test_bank_normalization_upgrade_preserves_raw(tmp_path):
+    repo = Repository(tmp_path)
+    row = record(bank_name="北京银行")
+    row.pop("normalization_version")
+    row["bank_name"] = "交通银行"
+    repo.upsert({"type": "file", "file_id": row["file_id"], "bank_name": "交通银行"}, "file_id")
+    repo.save_page(row["file_id"], 1, [row], status="done")
+    upgraded = Repository(tmp_path).of_type("transaction")[0]
+    assert upgraded["bank_name"] == "北京银行"
+    assert upgraded["raw_record"] == row["raw_record"]
+
+
 @pytest.mark.parametrize("value", ["nan", "Infinity", "1.234", "abc", "1e6"])
 def test_invalid_money_retained_in_raw(value):
     row = record(amount=value)

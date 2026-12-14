@@ -10,6 +10,19 @@ from decimal import Decimal, InvalidOperation
 FIELDS = ("bank_name", "account_full_name", "account_number", "card_number", "transaction_time", "posting_date",
           "direction", "amount", "currency", "counterparty", "counterparty_account", "counterparty_bank",
           "summary", "balance", "channel", "transaction_reference", "merchant")
+NORMALIZATION_VERSION = 2
+BANK_NAMES = ("工商银行", "农业银行", "建设银行", "交通银行", "邮政储蓄银行", "招商银行", "中信银行",
+              "光大银行", "民生银行", "兴业银行", "浦发银行", "广发银行", "平安银行", "华夏银行", "北京银行", "上海银行", "中国银行")
+
+
+def bank_identity(raw_name: str, filename_bank: str) -> tuple[str, list[str]]:
+    text = re.sub(r"\s+", "", str(raw_name or ""))
+    canonical = next((name for name in BANK_NAMES if name in text), "")
+    if not canonical and "银行" in text:
+        canonical = text.split("银行", 1)[0] + "银行"
+    if not canonical:
+        return filename_bank, ["bank_name_from_filename"]
+    return canonical, ["bank_file_mismatch"] if canonical != filename_bank else []
 
 
 def account_number(value) -> str:
@@ -90,9 +103,9 @@ def derive(row: dict, strict: bool = False) -> dict:
 
 def normalize(raw: dict, file: dict, page: int, index: int, threshold: float) -> dict:
     value = {k: raw.get(k, "") for k in FIELDS}
-    # 文件名已由用户指定银行，优先采用它，避免将扫描页上的支行名当成银行主体。
-    value["bank_name"] = file["bank_name"]
+    value["bank_name"], bank_warnings = bank_identity(value["bank_name"], file["bank_name"])
     value["recognition_warnings"] = [str(w) for w in raw.get("warnings", [])] if isinstance(raw.get("warnings", []), list) else []
+    value["recognition_warnings"] += bank_warnings
     try:
         confidence = max(0., min(1., float(raw.get("confidence", 0))))
     except (TypeError, ValueError):
@@ -101,5 +114,6 @@ def normalize(raw: dict, file: dict, page: int, index: int, threshold: float) ->
         value["recognition_warnings"].append("low_confidence")
     value.update({"type": "transaction", "transaction_id": hashlib.sha256(f"{file['file_id']}:{page}:{index}".encode()).hexdigest()[:24],
                   "file_id": file["file_id"], "source_file": file["name"], "page_number": page, "row_index": index,
-                  "confidence": confidence, "raw_record": raw, "review_status": "pending", "revision": 0})
+                  "confidence": confidence, "raw_record": raw, "review_status": "pending", "revision": 0,
+                  "normalization_version": NORMALIZATION_VERSION})
     return derive(value)

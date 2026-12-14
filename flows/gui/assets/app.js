@@ -44,6 +44,8 @@ const labels = {
   superseded: "已有其他关联",
 };
 const warningLabels = {
+  bank_file_mismatch: "页内银行与文件名不同，已采用页内银行，请对照原页确认",
+  bank_name_from_filename: "本页未读出银行主体，暂采用文件名中的银行，请核对",
   row_count_mismatch:
     "本页 AI 声明行数与实际返回条目不一致，请逐页检查是否漏行或重复",
   low_confidence: "识别置信度较低",
@@ -406,7 +408,12 @@ function renderPageTools() {
   const rows = data.transactions.filter(
     (r) => r.file_id === currentFile.file_id && r.page_number === number,
   );
-  const warnings = (page?.warnings || [])
+  const warnings = [
+    ...new Set([
+      ...(page?.warnings || []),
+      ...rows.flatMap((r) => r.warnings || []),
+    ]),
+  ]
     .map((w) => warningLabels[w] || w)
     .join("；");
   $("#page-note").textContent = page

@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flows.modules.transactions import FIELDS, derive, normalize
+from flows.modules.transactions import FIELDS, NORMALIZATION_VERSION, bank_identity, derive, normalize
 from flows.modules.transfers import find_transfers
 from logging_config import get_logger
 
@@ -57,7 +57,24 @@ class Repository:
             # 不静默跳过损坏行，否则下一次保存将永久丢失数据。
             self.rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         with self.lock:
+            self._migrate_bank_identity()
             self._export()
+
+    def _migrate_bank_identity(self) -> None:
+        files = {r["file_id"]: r for r in self.rows if r["type"] == "file"}
+        changed = []
+        count = 0
+        for row in self.rows:
+            if (row["type"] == "transaction" and row.get("normalization_version") != NORMALIZATION_VERSION
+                    and row["revision"] == 0 and row["review_status"] == "pending" and not row.get("raw_record", {}).get("manual_entry")
+                    and row["file_id"] in files):
+                name, warnings = bank_identity(row["raw_record"].get("bank_name", ""), files[row["file_id"]]["bank_name"])
+                row = derive({**row, "bank_name": name, "normalization_version": NORMALIZATION_VERSION,
+                              "recognition_warnings": list(row.get("recognition_warnings", [])) + warnings})
+                count += 1
+            changed.append(row)
+        if count:
+            self._commit(changed + [{"type": "event", "at": now(), "action": "bank_identity_normalized", "count": count}])
 
     def of_type(self, kind: str) -> list[dict]:
         with self.lock:

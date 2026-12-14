@@ -36,7 +36,8 @@ class ScanWorkflow:
     def inventory(self) -> dict:
         files, ignored = discover(self.ctx.settings.input_dir)
         known = {r["file_id"]: r for r in self.repo.of_type("file")}
-        warning_pages = [p for p in self.repo.of_type("page") if p.get("warnings")]
+        warning_pages = {(p["file_id"], p["page_number"]) for p in self.repo.of_type("page") if p.get("warnings")}
+        warning_pages.update((r["file_id"], r["page_number"]) for r in self.repo.of_type("transaction") if r.get("warnings"))
         seen = set()
         items = []
         for file in files:
@@ -51,7 +52,7 @@ class ScanWorkflow:
             items.append({k: v for k, v in file.items() if k != "path"} | {
                 "status": "duplicate" if duplicate else old.get("status", "new"),
                 "page_count": count, "done_pages": old.get("done_pages", 0), "error": error,
-                "warning_pages": sum(p["file_id"] == file["file_id"] for p in warning_pages)})
+                "warning_pages": sum(key[0] == file["file_id"] for key in warning_pages)})
         return {"files": items, "ignored": ignored}
 
     def source_path(self, file_id: str):
