@@ -34,7 +34,7 @@ class ScanWorkflow:
             self.state.update(kwargs)
 
     def inventory(self) -> dict:
-        files, ignored = discover(self.ctx.settings.input_dir)
+        files, ignored = discover(self.ctx.settings.input_dir, self.ctx.settings.scan.get("source_files"))
         known = {r["file_id"]: r for r in self.repo.of_type("file")}
         warning_pages = {(p["file_id"], p["page_number"]) for p in self.repo.of_type("page") if p.get("warnings")}
         warning_pages.update((r["file_id"], r["page_number"]) for r in self.repo.of_type("transaction") if r.get("warnings"))
@@ -59,7 +59,7 @@ class ScanWorkflow:
         if len(file_id) != 64:
             raise KeyError("文件标识错误")
         # 只返回经过文件名筛选且内容 hash 仍匹配的当前输入，不能经 HTTP 访问任意路径。
-        file = next((f for f in discover(self.ctx.settings.input_dir)[0] if f["file_id"] == file_id), None)
+        file = next((f for f in discover(self.ctx.settings.input_dir, self.ctx.settings.scan.get("source_files"))[0] if f["file_id"] == file_id), None)
         if file is None:
             raise KeyError("原 PDF 已移动或内容已改变")
         return file["path"]
@@ -81,7 +81,7 @@ class ScanWorkflow:
 
     def run(self) -> None:
         try:
-            files, ignored = discover(self.ctx.settings.input_dir)
+            files, ignored = discover(self.ctx.settings.input_dir, self.ctx.settings.scan.get("source_files"))
             self.repo.event(action="scan_started", selected=len(files), ignored=ignored)
             known = {r["file_id"]: r for r in self.repo.of_type("file")}
             seen, pending = set(), []

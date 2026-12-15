@@ -149,6 +149,7 @@ function empty(title, detail = "") {
   return `<div class="empty"><strong>${escape(title)}</strong>${escape(detail)}</div>`;
 }
 function render() {
+  renderWorkspace();
   const pending = data.transactions.filter(
     (r) => r.review_status === "pending",
   ).length;
@@ -171,13 +172,35 @@ function render() {
     : `<tr><td colspan="5">${empty("没有符合命名规则的文件", "请检查 pdf.env 目标目录及文件名。")}</td></tr>`;
   $("#ignored").textContent = data.ignored.length
     ? `已忽略 ${data.ignored.length} 个不符合命名规则的 PDF：${data.ignored.join("、")}`
-    : "文件名格式：202x-xx-xx_被告发来银行流水_xx银行.pdf";
+    : data.workspace?.source_files?.length
+      ? `指定 PDF：${data.workspace.source_files.join("、")}；不扫描同目录其他文件。`
+      : "文件名格式：202x-xx-xx_被告发来银行流水_xx银行.pdf";
   renderBankFilter();
   renderTransactions();
   renderLinks();
   renderRefunds();
   renderHistory();
   if (typeof renderPageReview === "function") renderPageReview();
+}
+function renderWorkspace() {
+  const workspace = data.workspace;
+  if (!workspace) return;
+  const select = $("#workspace-switch");
+  const optionsKey = JSON.stringify(workspace.choices);
+  if (select.dataset.optionsKey !== optionsKey) {
+    select.innerHTML = workspace.choices.map((item) =>
+      `<option value="${escape(item.id)}">${escape(item.name)}</option>`
+    ).join("");
+    select.dataset.optionsKey = optionsKey;
+  }
+  select.value = workspace.id;
+  $("#workspace-location").textContent = `数据保存于：${workspace.output_dir}`;
+  $("#workspace-location").title = `PDF 目录：${workspace.input_dir}\n数据目录：${workspace.output_dir}`;
+  $("#input-policy").textContent = workspace.source_files?.length
+    ? "仅处理本资料库指定的 PDF"
+    : "仅处理指定命名的银行 PDF";
+  $("#workspace-bar").hidden = false;
+  document.title = `BankScanExtractor · ${workspace.name} · 银行流水扫描核对`;
 }
 function renderBankFilter() {
   const banks = [...new Set(data.transactions.map((r) => r.bank_name || ""))].sort();
@@ -722,6 +745,22 @@ document.addEventListener("click", async (event) => {
   }
 });
 $("#refresh").onclick = refresh;
+$("#workspace-switch").onchange = async (event) => {
+  const key = event.target.value;
+  if (key === data.workspace?.id) return;
+  event.target.disabled = true;
+  try {
+    await saveObjections();
+    notice("正在打开独立资料库…");
+    const result = await api("/api/open-workspace", {workspace_id: key});
+    window.location.assign(result.url);
+  } catch (e) {
+    notice(e.message, true);
+    event.target.value = data.workspace.id;
+  } finally {
+    event.target.disabled = false;
+  }
+};
 document.addEventListener("change", (event) => {
   const id = event.target.dataset.selectRecord;
   if (!id) return;

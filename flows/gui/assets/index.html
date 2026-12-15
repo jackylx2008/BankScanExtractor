@@ -55,6 +55,11 @@
           ><button id="refresh" class="button subtle">↻ 刷新</button>
         </div>
       </header>
+      <div id="workspace-bar" class="workspace-bar" hidden>
+        <label for="workspace-switch">资料库</label>
+        <select id="workspace-switch" aria-label="选择独立资料库"></select>
+        <span id="workspace-location" class="muted"></span>
+      </div>
       <section class="page-heading">
         <div>
           <div class="eyebrow">BANK STATEMENT WORKSPACE</div>
@@ -68,7 +73,7 @@
         <div class="metrics">
           <article>
             <span>符合规则的文件</span><strong id="file-count">—</strong
-            ><small>仅处理指定命名的银行 PDF</small>
+            ><small id="input-policy">仅处理指定命名的银行 PDF</small>
           </article>
           <article>
             <span>已保存流水</span><strong id="row-count">0</strong

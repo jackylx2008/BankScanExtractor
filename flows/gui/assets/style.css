@@ -536,6 +536,22 @@ footer {
   gap: 10px;
   margin: 0 0 20px;
 }
+.workspace-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 0 0;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.workspace-bar select {
+  max-width: min(260px, 75vw);
+}
+#workspace-location {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
 .filters > input {
   flex: 1;
   min-width: 180px;

@@ -1,9 +1,11 @@
 # BankScanExtractor
 
-本地银行扫描流水识别与人工核对工具。读取 `pdf.env` 指定目录，通过本机视觉模型识别，保存为 JSONL；浏览器提供识别任务、原页对照、字段修改、转账关联和处理记录。
+本地银行扫描流水识别与人工核对工具。读取 `pdf.env` 配置的目录或指定 PDF，通过本机视觉模型识别，保存为 JSONL；支持多资料库独立处理，浏览器提供识别任务、原页对照、字段修改、转账关联和处理记录。
 
 ## 2026-12-15 更新
 
+- 直接运行或使用 VS Code Code Runner 时先显示桌面启动窗口，提供“启动／退出”。退出会停止本项目各资料库的后台服务，关闭浏览器页面不会自动退出。
+- 共用代码配置多个独立资料库，每个资料库将数据库保存到对应输入文件夹下的“归类后”；支持在操作台切换，也可直接指定单个 PDF。
 - 按银行、PDF 和页面集中核对，支持原页缩放、旋转、双侧滚动联动及整页确认；也可跨页勾选条目批量通过核对。
 - 银行筛选支持复选任意组合；全额退款可切换显示／不显示，部分退款与待核对候选继续保留。
 - 同日同一人的已确认银行卡转账合并展示路径，不跨日汇总；主金额抵销中转部分，展开保留各笔原流水。
@@ -25,26 +27,92 @@ Copy-Item pdf.env.example pdf.env
 
 已经有本地环境配置时，保留已有 `common.env` 和 `pdf.env`，不要覆盖。
 
-macOS / Linux 使用 `.venv/bin/python`。程序在 HTTP 服务就绪后打开页面。Windows 优先新建 Edge / Chrome 窗口，定位到主显示器工作区并最大化；失败则回退默认浏览器。配置端口被占用时自动分配空闲端口，实际 URL 写入控制台与 `logs/`。
+macOS / Linux 使用 `.venv/bin/python`。直接运行首先显示桌面启动窗口；选择资料库并点击“启动”，程序在 HTTP 服务就绪后打开页面。窗口保留，可再次点击启动重新打开网页。Windows 优先新建 Edge / Chrome 窗口，定位到主显示器工作区并最大化；失败则回退默认浏览器。配置端口被占用时自动分配空闲端口，实际 URL 写入控制台与 `logs/`。桌面窗口使用 Python Tk；没有桌面或 Tk 支持的环境可使用下面的后台模式。
 
 ```powershell
-# 后台页面服务，不自动打开浏览器
+# 后台页面服务，不显示桌面启动窗口，也不打开浏览器
 .venv\Scripts\python.exe bank-scan-extractor.py --no-browser --port 8765
 # 仅运行批处理；没有 CLI 子命令分发
 .venv\Scripts\python.exe flows/scan.py
 ```
 
-`bank-scan-extractor.py` 是桌面工作台主入口。重复启动会验证已有实例的地址并打开原工作台，不会重复启动后台服务或读取数据库；`--no-browser` 仅打印已有地址。关闭浏览器不会关闭服务；通过页面左下角“关闭工作台服务”或终端 Ctrl+C 退出。只停止本程序启动的 AI 子进程，不停止预先存在的服务。
+`bank-scan-extractor.py` 是桌面工作台主入口。启动窗口只有“启动”和“退出”两个操作按钮，并可选择资料库。点击启动时若同一资料库已有实例，会验证地址并复用，不重复加载数据库或启动后台；`--no-browser` 模式重复运行仅打印已有地址。不同资料库使用独立实例及进程锁。
+
+在 VS Code Code Runner 中直接点击运行，按下面的顺序操作：
+
+1. 在桌面启动窗口选择资料库，点击“启动”打开 HTML 操作台。
+2. 在网页中识别、核对并保存修改；关闭网页后，后台仍可继续执行，点击“启动”可重新打开网页。
+3. 完成工作后点击桌面窗口的“退出”，或关闭该窗口，等待后台收尾后结束程序。
+
+关闭浏览器页面后，后台可以继续识别，桌面窗口仍显示运行状态；需要彻底结束时点击启动窗口“退出”，或关闭这个窗口。它会停止当前项目配置的各资料库后台服务，等待当前请求结束及目录锁释放后关闭；退出期间窗口保持响应并显示收尾状态。其他项目或预先存在的 AI 服务不受影响。网页中未保存的质证草稿或字段修改请先保存。页面左下角“关闭工作台服务”只关闭当前资料库；直接后台模式还可在其终端按 Ctrl+C 退出。
+
+| 参数 | 作用 |
+| --- | --- |
+| `--workspace example_a` | 在启动窗口预选指定资料库；后台模式则只启动该库 |
+| `--port 8765` | 指定服务端口；省略时使用应用配置，端口不可用则自动选择空闲端口 |
+| `--port 0` | 请求自动分配端口 |
+| `--no-browser` | 跳过启动窗口，直接运行后台 HTTP 服务，不自动打开网页 |
+
+## 多资料库与独立保存
+
+无需复制项目。所有资料库共用代码、`common.env` 中的本地 AI 和通用配置，各自使用独立数据库、处理进度、人工核对、质证、退款及转账关联，不跨库匹配。操作台上方的“资料库”下拉框用于切换；切换前自动保存已输入到条目的质证草稿。切换不会停止原资料库的后台任务，离开浏览器也不会停止已启动的资料库服务。
+
+在本地 `pdf.env` 配置，例如：
+
+```dotenv
+PDF_WORKSPACES=example_a,example_b
+PDF_DEFAULT_WORKSPACE=example_a
+PDF_OUTPUT_SUBDIR=归类后
+PDF_EXAMPLE_A_NAME=示例资料库 A
+PDF_EXAMPLE_A_PATH=${CLOUDSTATION_ROOT}/sample/statement-a
+PDF_EXAMPLE_B_NAME=示例资料库 B
+PDF_EXAMPLE_B_PATH=${CLOUDSTATION_ROOT}/sample/statement-b/example_工商银行流水.pdf
+```
+
+标识使用小写英文、数字和下划线，且以字母开头；对应变量名将标识转为大写。`PATH` 可以是目录，也可以是一个 PDF 文件：目录模式使用下文的文件名规则，只扫描当前层；文件模式只读取明确指定的 PDF，不要求重命名，也不扫描同目录其他文件。
+
+默认保存位置如下，`归类后` 名称可用 `PDF_OUTPUT_SUBDIR` 修改为单层子目录名：
+
+```text
+sample/
+  statement-a/
+    原始 PDF 文件
+    归类后/
+      state.jsonl
+      transactions.jsonl
+      processing.jsonl
+      ...
+  statement-b/
+    example_工商银行流水.pdf
+    归类后/
+      state.jsonl
+      transactions.jsonl
+      processing.jsonl
+      ...
+```
+
+不同资料库必须使用不同输入文件夹；文件模式采用该 PDF 的父文件夹。不能将另一个资料库放进已有“归类后”目录。多资料库模式固定使用各自的结果目录，不采用全局 `OUTPUT_DIR`，避免误写同一个数据库。
+
+也可以直接打开指定资料库，或只执行该库的扫描：
+
+```powershell
+.venv\Scripts\python.exe bank-scan-extractor.py --workspace example_b
+.venv\Scripts\python.exe flows/scan.py --workspace example_b
+```
+
+省略 `--workspace` 时使用 `PDF_DEFAULT_WORKSPACE`，未设置默认值时采用列表第一项。新增资料库不会自动识别，在对应工作台点击启动识别。配置修改后需重启相关工作台并刷新页面。
+
+已有旧数据库时，先保存草稿、退出服务并备份，再将旧输出目录的全部 JSONL 复制到对应输入目录的“归类后”，校验完成后再启用多资料库配置。不要只复制 `transactions.jsonl`；人工核对、质证及关联决定以 `state.jsonl` 为准。原 `output/` 可保留作迁移前备份，后续以新位置为准，不会双向同步。未配置 `PDF_WORKSPACES` 时继续兼容旧的 `TARGET_PDF_PATH` 和 `OUTPUT_DIR`。
 
 ## 输入与配置
 
 - `common.env`：通用配置、CloudStation 平台根目录、本地 AI 的地址、模型、视觉投影、启动路径、超时与日志位置。
-- `pdf.env`：`TARGET_PDF_PATH` 指定输入目录。
+- `pdf.env`：通过 `PDF_WORKSPACES` 与 `PDF_<标识>_PATH` 配置独立资料库；兼容 `TARGET_PDF_PATH` 指定单个输入目录。
 - `config.yaml`：页面端口、输出目录、识别分辨率、最大输出长度、重试次数、转账日期窗口与退款候选窗口（`refund_window_days` 默认 31 天）。
 - 优先级：进程环境变量高于本地 env 文件；YAML 提供默认值，支持 `${VAR:-default}`。相对路径相对于项目根目录。
 - `CLOUDSTATION_ROOT` 优先于 `CLOUDSTATION_ROOT_WINDOWS`、`CLOUDSTATION_ROOT_MACOS`、`CLOUDSTATION_ROOT_LINUX`，自动选择当前平台并展开 `~`。
 
-只读取目标目录这一层，文件名必须完整符合：
+目录扫描模式只读取目标目录这一层，文件名必须完整符合：
 
 ```text
 202x-xx-xx_被告发来银行流水_xx银行.pdf
@@ -104,7 +172,7 @@ AI 的完整性和输出结构会校验；声明行数与条目数不一致时�
 
 ## 本地数据
 
-默认写入 `output/`，所有文件均为 UTF-8 JSONL，每行一个 JSON 对象：
+多资料库写入各输入目录下的“归类后”，旧单目录配置默认写入项目 `output/`。所有文件均为 UTF-8 JSONL，每行一个 JSON 对象：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -142,11 +210,13 @@ $env:RUN_BROWSER_TESTS='1'
 
 自动化测试使用临时目录、合成 PDF 与模拟 AI，不调用真实模型、不修改真实业务数据。浏览器测试默认跳过，设置 `RUN_BROWSER_TESTS=1` 后验证原页、编辑、筛选、关联及移动布局。
 
+多资料库与启动器测试覆盖独立数据目录、单文件输入、服务启动与复用、切库前保存草稿，以及退出等待数据目录锁释放。Tk 界面测试在可用桌面环境运行；无桌面环境会跳过相应界面测试。
+
 部分金额与转账展示测试还使用 Node.js；未安装时跳过该项，工作台运行本身不依赖 Node.js。安装后可补充运行 `node --check flows/gui/assets/app.js`，以及同目录的 `money-display.js`、`page-review.js`、`objection-editor.js` 语法检查。
 
 ## Git 同步
 
-按项目要求，`docs/` 不入库。`common.env`、`pdf.env`、所有 PDF、JSONL、`output/`、`logs/`、`tmp/` 和虚拟环境也不入库；仅提交脱敏的 `.example` 配置。处理结果和修订记录需要自行本地备份。
+按项目要求，`docs/` 不入库。`common.env`、`pdf.env`、所有 PDF、JSONL、`归类后/`、实例登记、`output/`、`logs/`、`tmp/` 和虚拟环境也不入库；仅提交脱敏的 `.example` 配置。处理结果和修订记录需要自行本地备份。
 
 ```powershell
 git status -sb

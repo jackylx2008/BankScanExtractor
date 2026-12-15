@@ -25,3 +25,5 @@ playwright-report/
 *.jsonl
 pytest-cache-files-*/
 .runtime/
+归类后/
+.workbench.*

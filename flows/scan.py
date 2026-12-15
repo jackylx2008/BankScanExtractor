@@ -2,13 +2,14 @@
 
 用途：不打开工作台，按命名规则识别目标目录中的银行扫描 PDF，失败页可重跑。
 配置文件：固定读取根目录 common.env、pdf.env、config.yaml。
-参数：无必填或可选参数。
-示例：python flows/scan.py
-输出：项目 output/ 中的 JSONL 数据库、逐页处理记录和转账关联，日志写入 logs/。
+可选参数：--workspace 指定 pdf.env 中的资料库标识，省略时采用默认资料库。
+示例：python flows/scan.py --workspace example
+输出：对应资料库“归类后”中的 JSONL 数据库；兼容旧配置的 output/，日志写入 logs/。
 """
 from __future__ import annotations
 
 import sys
+import argparse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -21,9 +22,13 @@ from logging_config import configure_utf8_stdio, setup_logger
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--workspace", help="pdf.env 中的资料库标识")
+    args = parser.parse_args()
     configure_utf8_stdio()
-    settings = load_settings(Path(__file__).resolve().parents[1])
-    setup_logger(settings.app["log_level"], entry_name="scan")
+    root = Path(__file__).resolve().parents[1]
+    settings = load_settings(root, workspace=args.workspace) if args.workspace else load_settings(root)
+    setup_logger(settings.app["log_level"], entry_name=f"scan_{settings.workspace_id}")
     try:
         instance = InstanceLock(settings.output_dir)
     except InstanceAlreadyRunning:

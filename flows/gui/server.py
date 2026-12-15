@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from flows.modules.pdf_source import page_count, preview_rotation, render_page
+from flows.modules.workspaces import open_workspace, workspace_info
 from flows.workflows.scan import ScanWorkflow
 from logging_config import get_logger
 
@@ -93,7 +94,8 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                         data = {"transactions": repo.reviewed_transactions(), "pages": repo.of_type("page"),
                                 "links": repo.links(), "processing": repo.of_type("file"),
                                 "events": repo.of_type("event")[-50:], "corrections": repo.of_type("correction")[-100:],
-                                "export_warning": repo.export_error, "refunds": repo.refunds()}
+                                "export_warning": repo.export_error, "refunds": repo.refunds(),
+                                "workspace": workspace_info(workflow.ctx.settings)}
                     data.update(workflow.inventory())
                     self.send(200, data)
                 elif url.path == "/api/page":
@@ -135,6 +137,14 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                     workflow.start()
                 elif self.path == "/api/stop":
                     workflow.stop()
+                elif self.path == "/api/open-workspace":
+                    try:
+                        url = open_workspace(workflow.ctx.settings, body["workspace_id"])
+                    except RuntimeError as exc:
+                        self.send(503, {"error": str(exc)})
+                        return
+                    self.send(200, {"url": url})
+                    return
                 elif self.path == "/api/edit":
                     self.send(200, repo.edit(body["transaction_id"], body["changes"], int(body["revision"]), body.get("verified") is True))
                     return

@@ -32,11 +32,9 @@ def test_duplicate_entry_reuses_server_and_no_browser_flag(tmp_path, monkeypatch
     url = f"http://127.0.0.1:{server.server_address[1]}"
     owner.publish(url)
     entry = entry_module()
-    opened = []
     monkeypatch.setattr(entry, "load_settings", lambda _: ctx.settings)
     monkeypatch.setattr(entry, "setup_logger", lambda *a, **kw: None)
     monkeypatch.setattr(entry, "get_logger", lambda _: logging.getLogger("reuse-test"))
-    monkeypatch.setattr(entry, "open_workbench", opened.append)
 
     def should_not_start(*args, **kwargs):
         pytest.fail("重复启动不应再次加载数据库或创建服务")
@@ -45,10 +43,8 @@ def test_duplicate_entry_reuses_server_and_no_browser_flag(tmp_path, monkeypatch
     monkeypatch.setattr(entry, "create_server", should_not_start)
     try:
         assert find_running_instance(ctx.settings.output_dir, 0) == url
-        monkeypatch.setattr(sys, "argv", ["bank-scan-extractor.py"])
-        assert entry.main() == 0 and opened == [url]
         monkeypatch.setattr(sys, "argv", ["bank-scan-extractor.py", "--no-browser"])
-        assert entry.main() == 0 and opened == [url]
+        assert entry.main() == 0
         with pytest.raises(InstanceAlreadyRunning):
             InstanceLock(ctx.settings.output_dir)
         path = ctx.settings.output_dir / ".workbench.instance.json"
