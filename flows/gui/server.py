@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from flows.modules.pdf_source import page_count, render_page
+from flows.modules.pdf_source import page_count, preview_rotation, render_page
 from flows.workflows.scan import ScanWorkflow
 from logging_config import get_logger
 
@@ -27,15 +27,16 @@ class LocalHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServer:
+def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | None = None) -> ThreadingHTTPServer:
     token = secrets.token_urlsafe(32)
+    instance_id = instance_id or secrets.token_urlsafe(24)
     repo = workflow.repo
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def send(self, code, data, mime="application/json; charset=utf-8", filename=None):
+        def send(self, code, data, mime="application/json; charset=utf-8", filename=None, rotation=None):
             if isinstance(data, (dict, list)):
                 data = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
             elif isinstance(data, str):
@@ -44,6 +45,8 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if rotation is not None:
+                self.send_header("X-Preview-Rotation", str(rotation))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -75,9 +78,11 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                 return
             try:
                 query = parse_qs(url.query)
-                if url.path in ("/", "/index.html"):
+                if url.path == "/instance":
+                    self.send(200, {"app": "BankScanExtractor", "instance_id": instance_id})
+                elif url.path in ("/", "/index.html"):
                     self.send(200, (ASSETS / "index.html").read_text(encoding="utf-8").replace("__API_TOKEN__", token), "text/html; charset=utf-8")
-                elif url.path in ("/app.js", "/style.css"):
+                elif url.path in ("/app.js", "/money-display.js", "/page-review.js", "/objection-editor.js", "/style.css"):
                     self.send(200, (ASSETS / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8" if url.path.endswith(".js") else "text/css; charset=utf-8")
                 elif url.path == "/api/status":
                     self.send(200, workflow.status())
@@ -85,10 +90,10 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                     self.send(200, workflow.ai.status())
                 elif url.path == "/api/data":
                     with repo.lock:
-                        data = {"transactions": repo.of_type("transaction"), "pages": repo.of_type("page"),
+                        data = {"transactions": repo.reviewed_transactions(), "pages": repo.of_type("page"),
                                 "links": repo.links(), "processing": repo.of_type("file"),
                                 "events": repo.of_type("event")[-50:], "corrections": repo.of_type("correction")[-100:],
-                                "export_warning": repo.export_error}
+                                "export_warning": repo.export_error, "refunds": repo.refunds()}
                     data.update(workflow.inventory())
                     self.send(200, data)
                 elif url.path == "/api/page":
@@ -96,11 +101,12 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                     number = int(query.get("page", ["1"])[0])
                     if number < 1 or number > page_count(path):
                         raise ValueError("页码超出范围")
-                    rotation = int(query.get("rotation", ["0"])[0])
-                    self.send(200, render_page(path, number, 200, 3800, rotation), "image/png")
+                    requested = query.get("rotation", ["auto"])[0]
+                    rotation = preview_rotation(path, number) if requested == "auto" else int(requested)
+                    self.send(200, render_page(path, number, 200, 3800, rotation), "image/png", rotation=rotation)
                 elif url.path == "/api/download":
                     name = query.get("name", ["transactions"])[0]
-                    if name not in ("transactions", "processing", "transfer_links", "corrections", "pages", "events"):
+                    if name not in ("transactions", "processing", "transfer_links", "corrections", "pages", "events", "refund_links", "refund_candidates"):
                         raise ValueError("无效的导出类型")
                     with repo.lock:
                         repo._export(strict=True)
@@ -119,7 +125,8 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 <= length <= 100_000:
+                limit = 32_000_000 if self.path == "/api/objections" else 1_000_000 if self.path == "/api/objection-ai" else 100_000
+                if not 0 <= length <= limit:
                     raise ValueError("请求过大")
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
@@ -130,6 +137,30 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                     workflow.stop()
                 elif self.path == "/api/edit":
                     self.send(200, repo.edit(body["transaction_id"], body["changes"], int(body["revision"]), body.get("verified") is True))
+                    return
+                elif self.path == "/api/objection":
+                    self.send(200, repo.edit_objection(body["transaction_id"], body["text"], int(body["revision"])))
+                    return
+                elif self.path == "/api/objections":
+                    saved = repo.edit_objections(body["records"])
+                    self.send(200, {"records": saved, "saved_count": len(saved)})
+                    return
+                elif self.path == "/api/objection-ai":
+                    row = next((r for r in repo.of_type("transaction") if r["transaction_id"] == body["transaction_id"]), None)
+                    if row is None:
+                        raise ValueError("流水不存在")
+                    try:
+                        reply = workflow.ai.assist_objection(row, body["text"], body["message"], body.get("history", []))
+                    except RuntimeError as exc:
+                        self.send(502, {"error": str(exc)})
+                        return
+                    self.send(200, {"reply": reply})
+                    return
+                elif self.path == "/api/verify-selected":
+                    self.send(200, {"verified_count": repo.verify_selected(body["records"])})
+                    return
+                elif self.path == "/api/verify-page":
+                    self.send(200, {"verified_count": repo.verify_page(body["file_id"], int(body["page_number"]), body["records"])})
                     return
                 elif self.path == "/api/add":
                     file_id, number = body["file_id"], int(body["page_number"])
@@ -144,6 +175,8 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                     return
                 elif self.path == "/api/link":
                     repo.decide_link(body["link_id"], body["status"])
+                elif self.path == "/api/refund":
+                    repo.decide_refund(body["refund_id"], body["status"], body["fingerprints"])
                 elif self.path == "/api/shutdown":
                     workflow.stop()
                     threading.Thread(target=self.server.shutdown, daemon=True).start()

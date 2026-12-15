@@ -101,7 +101,7 @@ class ScanWorkflow:
                                       "status": "failed", "error": "PDF 无法打开或已加密", "at": now()}, "file_id")
                     self.update(errors=self.status()["errors"] + 1)
             protected = {(r["file_id"], r["page_number"]) for r in self.repo.of_type("transaction")
-                         if r["revision"] > 0 or r["review_status"] != "pending" or r.get("raw_record", {}).get("manual_entry")}
+                         if r["revision"] > 0 or r["review_status"] != "pending" or r.get("objection_revision", 0) > 0 or r.get("raw_record", {}).get("manual_entry")}
             done = {(p["file_id"], p["page_number"]) for p in self.repo.of_type("page") if p["status"] == "done"
                     and (p.get("recognition_version") == RECOGNITION_VERSION or (p["file_id"], p["page_number"]) in protected)}
             cached = {(p["file_id"], p["page_number"]): p.get("raw_response", "")

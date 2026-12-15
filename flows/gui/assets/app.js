@@ -28,6 +28,19 @@ let activeView = "overview",
   lastProgress = "",
   imageGeneration = 0,
   imageRotation = 0;
+const pageRotations = new Map();
+const expandedTransfers = new Set();
+const objectionDrafts = new Map();
+const selectedRecords = new Map();
+const selectedBanks = new Set();
+let bankOptionsKey = null;
+let displayedRows = [];
+const shortWarningLabels = {
+  bank_file_mismatch: "页内银行与文件名不同",
+  bank_name_from_filename: "银行主体采用文件名",
+  row_count_mismatch: "AI 声明行数与条目数不一致",
+  low_confidence: "识别置信度较低",
+};
 const labels = {
   new: "未处理",
   processing: "识别中",
@@ -46,7 +59,7 @@ const labels = {
 };
 const warningLabels = {
   bank_file_mismatch: "页内银行与文件名不同，已采用页内银行，请对照原页确认",
-  bank_name_from_filename: "本页未读出银行主体，暂采用文件名中的银行，请核对",
+  bank_name_from_filename: "银行名称按全称／简称统一展示",
   row_count_mismatch:
     "本页 AI 声明行数与实际返回条目不一致，请逐页检查是否漏行或重复",
   low_confidence: "识别置信度较低",
@@ -159,32 +172,55 @@ function render() {
   $("#ignored").textContent = data.ignored.length
     ? `已忽略 ${data.ignored.length} 个不符合命名规则的 PDF：${data.ignored.join("、")}`
     : "文件名格式：202x-xx-xx_被告发来银行流水_xx银行.pdf";
-  const selected = $("#bank-filter").value;
-  $("#bank-filter").innerHTML =
-    '<option value="">全部银行</option>' +
-    [...new Set(data.transactions.map((r) => r.bank_name))]
-      .sort()
-      .map(
-        (n) =>
-          `<option value="${escape(n)}">${escape(n || "未知银行")}</option>`,
-      )
-      .join("");
-  $("#bank-filter").value = selected;
+  renderBankFilter();
   renderTransactions();
   renderLinks();
+  renderRefunds();
   renderHistory();
+  if (typeof renderPageReview === "function") renderPageReview();
+}
+function renderBankFilter() {
+  const banks = [...new Set(data.transactions.map((r) => r.bank_name || ""))].sort();
+  for (const bank of selectedBanks)
+    if (!banks.includes(bank)) selectedBanks.delete(bank);
+  const key = JSON.stringify(banks);
+  if (key !== bankOptionsKey) {
+    $("#bank-options").innerHTML = banks.map((bank) =>
+      `<label><input type="checkbox" value="${escape(bank)}">${escape(bank || "未知银行")}</label>`
+    ).join("");
+    bankOptionsKey = key;
+  }
+  for (const input of $("#bank-options").querySelectorAll("input"))
+    input.checked = selectedBanks.has(input.value);
+  const names = [...selectedBanks].sort().map((n) => n || "未知银行");
+  $("#bank-filter-label").textContent = names.length
+    ? names.length <= 2 ? names.join("、") : `已选 ${names.length} 家银行`
+    : "全部银行";
+  $("#bank-filter-label").title = names.length ? names.join("、") : "全部银行（可多选）";
 }
 function renderTransactions() {
+  for (const id of selectedRecords.keys()) {
+    const row = data.transactions.find((r) => r.transaction_id === id);
+    if (!row || row.review_status !== "pending") selectedRecords.delete(id);
+  }
+  const transferRows = new Map();
+  for (const link of data.links) {
+    if (["matched", "confirmed"].includes(link.status)) {
+      transferRows.set(link.outflow_id, link);
+      transferRows.set(link.inflow_id, link);
+    }
+  }
   const q = $("#search").value.toLowerCase(),
-    bank = $("#bank-filter").value,
     dir = $("#direction-filter").value,
-    review = $("#review-filter").value;
+    review = $("#review-filter").value,
+    refundFilter = $("#refund-filter").value;
   const rows = data.transactions.filter(
     (r) =>
       (review || r.review_status !== "excluded") &&
-      (!bank || r.bank_name === bank) &&
+      (!selectedBanks.size || selectedBanks.has(r.bank_name || "")) &&
       (!dir || r.direction === dir) &&
       (!review || r.review_status === review) &&
+      (refundFilter !== "hide_full" || !r.is_cancelled_refund) &&
       (!q ||
         Object.keys(fieldLabels).some((k) =>
           String(r[k] || "")
@@ -192,33 +228,182 @@ function renderTransactions() {
             .includes(q),
         )),
   );
-  const max = Math.max(1, Math.ceil(rows.length / 30));
+  rows.sort(compareLedgerRows);
+  const entries = transferEntries(rows, data.links);
+  const max = Math.max(1, Math.ceil(entries.length / 30));
   listPage = Math.min(listPage, max);
-  $("#transactions").innerHTML = rows.length
-    ? rows
-        .slice((listPage - 1) * 30, listPage * 30)
-        .map(
-          (r) =>
-            `<tr><td>${escape(r.transaction_time || "日期待核对")}<small>${escape(r.bank_name)} · 第 ${r.page_number} 页 / 第 ${r.row_index} 行</small></td><td>${escape(r.account_full_name || "户名待核对")}<small>${escape(r.account_number || "账号待核对")}</small></td><td>${escape(r.counterparty || "—")}<small>${escape(r.counterparty_account)}</small></td><td class="amount ${r.direction}">${r.direction === "inflow" ? "+" : r.direction === "outflow" ? "−" : ""}${escape(r.amount || "待核对")}<small>${escape(r.currency)}</small></td><td class="summary-cell">${escape(r.summary || "—")}</td><td>${badge(r.review_status)}${r.warnings.length ? `<small>${r.warnings.length} 项提示</small>` : ""}</td><td><button class="text-button" data-record="${r.transaction_id}">核对 →</button></td></tr>`,
+  const pageEntries = entries.slice((listPage - 1) * 30, listPage * 30);
+  displayedRows = pageEntries.flatMap((e) =>
+    e.kind === "transfer-group"
+      ? expandedTransfers.has(e.key)
+        ? e.rows
+        : []
+      : [e],
+  );
+  $("#transactions").innerHTML = entries.length
+    ? pageEntries
+        .map((e) =>
+          e.kind === "transfer-group"
+            ? transferGroupHTML(e, transferRows)
+            : ledgerRowHTML(e, transferRows),
         )
         .join("")
-    : `<tr><td colspan="7">${empty("暂无流水记录", data.transactions.length ? "试试调整筛选条件。" : "完成识别后，在这里逐条对照原页。")}</td></tr>`;
-  $("#result-count").textContent = `共 ${rows.length} 条流水 · 每页 30 条`;
+    : `<tr><td colspan="9">${empty("暂无流水记录")}</td></tr>`;
+  $("#result-count").textContent =
+    `共 ${rows.length} 条流水，合并展示为 ${entries.length} 个条目 · 每页 30 个条目`;
   $("#page-number").textContent = `${listPage} / ${max}`;
   $("#prev").disabled = listPage <= 1;
   $("#next").disabled = listPage >= max;
+  updateSelection();
+  if (typeof updateObjectionSaveButton === "function") updateObjectionSaveButton();
+}
+function ledgerRowHTML(r, transferRows) {
+  return `<tr class="${r.is_cancelled_refund ? "cancelled-refund" : r.refund_pair_type === "partial" ? "refund-difference" : transferRows.has(r.transaction_id) ? "bank-transfer" : ""}"><td>${escape(r.transaction_time || "日期待核对")}<small>${escape(r.bank_name)} · 第 ${r.page_number} 页 / 第 ${r.row_index} 行</small></td><td>${escape(r.account_full_name || "户名待核对")}<small>${escape(r.account_number || "账号待核对")}</small></td><td class="party-cell"><span class="party-name" title="${escape(r.counterparty || "")}">${escape(r.counterparty || "—")}</span><small title="${escape(r.counterparty_account)}">${escape(r.counterparty_account)}</small></td><td class="amount ${r.direction}">${r.direction === "inflow" ? "+" : r.direction === "outflow" ? "−" : ""}${escape(formatMoney(r.amount) || "待核对")}${moneyMeta(r.amount, r.currency)}</td><td class="balance" title="原始流水记载的交易后卡余额">${balanceText(r)}${moneyMeta(r.balance, r.currency)}</td><td class="summary-cell">${escape(r.summary || "—")}${refundNote(r)}${transferNote(r, transferRows.get(r.transaction_id))}</td>${objectionCell(r)}<td class="review-cell">${reviewCell(r)}</td><td><button class="text-button" data-record="${r.transaction_id}">核对 →</button></td></tr>`;
+}
+function transferGroupHTML(group, transferRows) {
+  const open = expandedTransfers.has(group.key);
+  const accounts = [...group.accounts.values()];
+  const party = (items) => items.map(({row}) =>
+    `${escape(row.bank_name)} · ${escape(row.account_full_name)}<small>${escape(row.account_number)}</small>`
+  ).join("");
+  const sources = accounts.filter((a) => a.net < 0n),
+    destinations = accounts.filter((a) => a.net > 0n);
+  const key = escape(group.key);
+  const paths = group.paths.map((p) =>
+    `<small title="${escape(p.out.account_number)} → ${escape(p.inc.account_number)}">${escape(p.out.bank_name)} → ${escape(p.inc.bank_name)}：${formatMoney(centsValue(p.cents))}</small>`
+  ).join("");
+  return (
+    `<tr class="bank-transfer transfer-group"><td>${escape(group.day)}<small>同日关联转账 · ${group.pairs.length} 笔 · ${group.rows.length} 条原流水</small></td><td>${party(sources.length ? sources : accounts)}</td><td>${destinations.length ? party(destinations) : "同日转入转出相抵"}</td><td class="amount" title="同日各卡转入转出相抵后的净转移金额，中转不重复累计">${formatMoney(group.amount)}${moneyMeta(group.amount, group.currency)}<small>净转移金额</small></td><td>各卡余额<small>展开明细查看</small></td><td>同日同一人的银行卡转账${paths}<small>中转抵销；各笔原流水保留</small></td><td>质证按原流水记录<small>展开后分别填写</small></td><td>转账关联已确认<small>原流水核对状态见明细</small></td><td><button class="text-button" data-transfer-group="${key}">${open ? "收起明细" : "展开明细"}</button></td></tr>` +
+    (open ? group.rows.map((r) => ledgerRowHTML(r, transferRows)).join("") : "")
+  );
+}
+function visibleWarnings(row) {
+  return (row.warnings || []).filter(
+    (w) =>
+      w !== "bank_name_from_filename" &&
+      !(w === "row_count_mismatch" && pageCountChecked(row)),
+  );
+}
+function pageCountChecked(row) {
+  return data.transactions
+    .filter(
+      (r) => r.file_id === row.file_id && r.page_number === row.page_number,
+    )
+    .every((r) => ["verified", "excluded"].includes(r.review_status));
+}
+function countWarningLabel(row) {
+  const p = data.pages.find(
+    (p) => p.file_id === row.file_id && p.page_number === row.page_number,
+  );
+  return p
+    ? `AI自报 ${p.declared_row_count} 条／返回 ${p.extracted_row_count ?? "—"} 条`
+    : "AI 自报行数不一致（待对照原页）";
+}
+function warningDescription(row, code) {
+  if (code === "row_count_mismatch") {
+    const page = data.pages.find(
+      (p) => p.file_id === row.file_id && p.page_number === row.page_number,
+    );
+    return page
+      ? `AI自报 ${page.declared_row_count} 条，实际返回 ${page.extracted_row_count ?? page.declared_row_count} 条；请对照原页确认，并不代表必然漏条。`
+      : "AI自报行数与返回条数不一致，请对照原页确认，不代表必然漏条";
+  }
+  return warningLabels[code] || code;
+}
+function reviewCell(row) {
+  return `<label class="review-check"><input type="checkbox" data-select-record="${row.transaction_id}" aria-label="勾选第 ${row.page_number} 页第 ${row.row_index} 条" ${selectedRecords.has(row.transaction_id) ? "checked" : ""} ${row.review_status !== "pending" ? "disabled" : ""}>${badge(row.review_status)}</label>${
+    visibleWarnings(row).length
+      ? `<ul class="row-warnings">${visibleWarnings(row)
+          .map(
+            (w) =>
+              `<li title="${escape(warningDescription(row, w))}">${escape(w === "row_count_mismatch" ? countWarningLabel(row) : shortWarningLabels[w] || warningLabels[w] || w)}</li>`,
+          )
+          .join("")}</ul>`
+      : ""
+  }`;
+}
+function objectionCell(row) {
+  const draft = objectionDrafts.get(row.transaction_id);
+  const text = draft ? draft.text : row.objection || "";
+  return `<td class="objection-cell"><button type="button" class="objection-preview" data-objection="${row.transaction_id}" aria-label="编辑第 ${row.page_number} 页第 ${row.row_index} 条质证" title="点击编辑质证内容">${text ? escape(text) : '<span class="muted">输入质证内容</span>'}</button><div class="objection-footer"><span class="objection-status" role="status">${draft ? (draft.error ? "保存失败" : "未保存") : row.objection_updated_at ? "已保存" : ""}</span></div></td>`;
+}
+function objectionStatus(id, text, error = "") {
+  const cell = document
+    .querySelector(`[data-objection="${id}"]`)
+    ?.closest("td");
+  if (cell) {
+    const status = cell.querySelector(".objection-status");
+    status.textContent = text;
+    status.title = error;
+  }
+}
+function updateSelection() {
+  const count = selectedRecords.size;
+  $("#verify-selected").disabled = count === 0;
+  $("#verify-selected").textContent =
+    `多选条目通过核对${count ? "（" + count + "）" : ""}`;
+  $("#selection-count").textContent = count
+    ? `已勾选 ${count} 条（包含其他页的选择）`
+    : "勾选核对状态中的条目，可跨页选择";
+  const eligible = displayedRows.filter((r) => r.review_status === "pending");
+  const selected = eligible.filter((r) =>
+    selectedRecords.has(r.transaction_id),
+  ).length;
+  $("#select-page").disabled = eligible.length === 0;
+  $("#select-page").checked =
+    eligible.length > 0 && selected === eligible.length;
+  $("#select-page").indeterminate = selected > 0 && selected < eligible.length;
 }
 function linkTransaction(id) {
   const r = data.transactions.find((r) => r.transaction_id === id);
   if (!r) return "";
-  return `<div class="link-transaction"><strong>${escape(r.account_full_name)} <span class="muted">${escape(r.bank_name)}</span></strong>${escape(r.account_number)}<small>${escape(r.transaction_time)} · ${r.direction === "outflow" ? "转出" : "转入"} ${escape(r.amount)} ${escape(r.currency)}</small><small>${escape(r.summary)}</small><button class="text-button" data-record="${r.transaction_id}">对照原页 ↗</button></div>`;
+  return `<div class="link-transaction"><strong>${escape(r.account_full_name)} <span class="muted">${escape(r.bank_name)}</span></strong>${escape(r.account_number)}<small>${escape(r.transaction_time)} · ${r.direction === "outflow" ? "转出" : "转入"} ${escape(moneyInline(r.amount))} ${escape(r.currency)} · 卡余额 ${balanceText(r)}</small><small>对方：${escape(r.counterparty || "未识别")} · ${escape(r.counterparty_account || "账号未识别")}</small><small>${escape(r.merchant)} · ${escape(r.summary)}</small><small>${escape(r.source_file)} · 第 ${r.page_number} 页，第 ${r.row_index} 条</small><button class="text-button" data-record="${r.transaction_id}">对照原页 ↗</button></div>`;
+}
+function balanceText(row) {
+  return row.balance === "" || row.balance == null
+    ? "—"
+    : escape(formatMoney(row.balance));
+}
+function transferNote(row, link) {
+  if (!link) return "";
+  return `<small class="transfer-note">银行卡转账 · ${row.transaction_id === link.outflow_id ? "转出" : "转入"} · ${link.status === "confirmed" ? "已人工确认" : "自动匹配"}</small>`;
+}
+function refundNote(row) {
+  if (row.refund_id)
+    return `<small class="refund-note">${row.refund_pair_type === "full" ? "全额退款 · 已抵消" : "部分退款 · 已人工确认"} · ${row.refund_role === "original" ? "原支出" : "退款收入"}${row.refund_pair_type === "partial" ? " · 未退差额 " + escape(row.refund_difference) : ""}</small>`;
+  return row.refund_review_required
+    ? '<small class="refund-note">可能退款 · 需要人工核对，尚未入库</small>'
+    : "";
+}
+function renderRefunds() {
+  const result = data.refunds || {
+    links: [],
+    candidates: [],
+    checked_count: 0,
+    window_days: 31,
+  };
+  const candidates = result.candidates.filter((p) => p.status === "candidate");
+  $("#refund-summary").textContent =
+    `已检查 ${result.checked_count} 条 · 关联 ${result.links.length} 组 · 待核对 ${candidates.length} 项 · ${result.window_days} 天窗口`;
+  function card(p) {
+    return `<article class="link-card"><div class="link-top"><h2>${p.pair_type === "partial" ? "可能部分退款" : "全额退款"} · ${escape(moneyInline(p.received_amount))} ${escape(p.currency)}</h2>${badge(p.status)}</div><p class="refund-formula">原支出 ${escape(moneyInline(p.original_amount))} − 退回 ${escape(moneyInline(p.received_amount))} = 未退差额 ${escape(moneyInline(p.difference))}（${escape(p.difference_percent)}%）</p><div class="link-pair">${linkTransaction(p.outflow_id)}<div class="link-arrow">↩</div>${linkTransaction(p.inflow_id)}</div><p class="section-note">${escape(p.evidence)} · 相隔 ${p.day_gap} 天。${p.chronology_certain ? "有先支后收的时间或原页行序依据。" : "同日缺少精确时间，必须人工核对先后。"}${!p.refund_explicit ? "收入摘要未明确写退款，仅为对手及金额相近的候选。" : ""}${p.pair_type === "partial" && p.status !== "confirmed" ? "需要人工核对，确认前不写入退款关联库。" : ""}</p><div class="actions"><button class="button subtle" data-refund="${p.refund_id}" data-status="${p.status === "rejected" ? "candidate" : "rejected"}">${p.status === "rejected" ? "重新列为候选" : "排除此退款关联"}</button>${p.status !== "confirmed" ? `<button class="button primary" data-refund="${p.refund_id}" data-status="confirmed">人工确认退款并入库</button>` : ""}</div></article>`;
+  }
+  $("#refund-candidates").innerHTML = result.candidates.length
+    ? result.candidates.map(card).join("")
+    : empty(
+        "暂无需要核对的退款候选",
+        "未找到同时符合双方身份、先支后收及差额不超过 5% 的未匹配部分退款。",
+      );
+  $("#refund-links").innerHTML = result.links.length
+    ? result.links.map(card).join("")
+    : empty("暂无已关联退款");
 }
 function renderLinks() {
   $("#links").innerHTML = data.links.length
     ? data.links
         .map(
           (l) =>
-            `<article class="link-card"><div class="link-top"><h2>${escape(l.amount)} <span class="muted">${escape(l.currency)}</span></h2>${badge(l.status)}</div><div class="link-pair">${linkTransaction(l.outflow_id)}<div class="link-arrow">→</div>${linkTransaction(l.inflow_id)}</div><div class="link-bottom"><span>${escape(l.evidence)} · 日期相差 ${l.day_gap} 天</span><div class="actions"><button class="button subtle" data-link="${l.link_id}" data-status="rejected">排除关联</button><button class="button primary" data-link="${l.link_id}" data-status="confirmed">确认关联</button></div></div></article>`,
+            `<article class="link-card"><div class="link-top"><h2>${escape(moneyInline(l.amount))} <span class="muted">${escape(l.currency)}</span></h2>${badge(l.status)}</div><div class="link-pair">${linkTransaction(l.outflow_id)}<div class="link-arrow">→</div>${linkTransaction(l.inflow_id)}</div><div class="link-bottom"><span>${escape(l.evidence)} · 日期相差 ${l.day_gap} 天</span><div class="actions"><button class="button subtle" data-link="${l.link_id}" data-status="rejected">排除关联</button><button class="button primary" data-link="${l.link_id}" data-status="confirmed">确认关联</button></div></div></article>`,
         )
         .join("")
     : empty("暂无转账关联", "完成识别后，根据完整账号、金额、币种和日期匹配。");
@@ -233,6 +418,7 @@ function renderHistory() {
     scan_finished: "扫描结束",
     scan_cancelled: "停止识别",
     scan_failed: "扫描失败",
+    refund_reviewed: "人工核对退款关联",
   };
   const items = [
     ...data.events.map((e) => ({
@@ -241,9 +427,11 @@ function renderHistory() {
       detail:
         e.name ||
         e.error ||
-        (e.action === "scan_finished"
-          ? `完成 ${e.completed} 页 · 失败 ${e.errors} 页 · 跳过 ${e.skipped} 个文件`
-          : `符合规则 ${e.selected ?? "—"} 个文件`),
+        (e.action === "refund_reviewed"
+          ? `${e.pair_type === "partial" ? "部分退款" : "全额退款"} · ${labels[e.status] || e.status} · ${e.refund_id}`
+          : e.action === "scan_finished"
+            ? `完成 ${e.completed} 页 · 失败 ${e.errors} 页 · 跳过 ${e.skipped} 个文件`
+            : `符合规则 ${e.selected ?? "—"} 个文件`),
     })),
     ...data.corrections.map((c) => ({
       at: c.at,
@@ -299,6 +487,11 @@ function switchView(view) {
       "每一次处理，都有记录。",
       "追溯识别任务、重复文件与人工修订。",
     ],
+    refunds: [
+      "退款核对",
+      "核对往返，保留差额。",
+      "全额退款标记斜线；部分退款由你逐项确认。",
+    ],
   };
   $("#view-name").textContent = titles[view][0];
   $("#heading").textContent = titles[view][1];
@@ -308,12 +501,16 @@ async function loadImage() {
   if (!currentFile) return;
   renderPageTools();
   const generation = ++imageGeneration;
+  const pageKey = `${currentFile.file_id}:${$("#source-page").value}`;
+  const rotation = pageRotations.has(pageKey)
+    ? pageRotations.get(pageKey)
+    : "auto";
   $("#image-status").hidden = false;
   $("#image-status").textContent = "正在载入原页…";
   $("#source-image").hidden = true;
   try {
     const r = await fetch(
-      `/api/page?file_id=${currentFile.file_id}&page=${$("#source-page").value}&rotation=${imageRotation}`,
+      `/api/page?file_id=${currentFile.file_id}&page=${$("#source-page").value}&rotation=${rotation}`,
       { headers: { "X-Workbench-Token": token } },
     );
     if (!r.ok) {
@@ -322,6 +519,7 @@ async function loadImage() {
     }
     const blob = await r.blob();
     if (generation !== imageGeneration) return;
+    imageRotation = Number(r.headers.get("X-Preview-Rotation") || 0);
     if (imageUrl) URL.revokeObjectURL(imageUrl);
     imageUrl = URL.createObjectURL(blob);
     $("#source-image").src = imageUrl;
@@ -351,12 +549,12 @@ function fillForm(row) {
   $("#edit-fields").innerHTML = Object.entries(fieldLabels)
     .map(
       ([key, label]) =>
-        `<label class="${["summary", "account_number", "card_number", "counterparty_account"].includes(key) ? "wide" : ""}">${label}${key === "direction" ? `<select name="${key}"><option value="unknown">方向待核对</option><option value="inflow">收入</option><option value="outflow">支出</option></select>` : key === "summary" ? `<textarea name="${key}">${escape(row[key])}</textarea>` : `<input name="${key}" value="${escape(row[key])}" autocomplete="off" ${["amount", "balance"].includes(key) ? 'inputmode="decimal"' : ""}>`}</label>`,
+        `<label class="${["summary", "account_number", "card_number", "counterparty_account"].includes(key) ? "wide" : ""}">${label}${key === "direction" ? `<select name="${key}"><option value="unknown">方向待核对</option><option value="inflow">收入</option><option value="outflow">支出</option></select>` : key === "summary" ? `<textarea name="${key}">${escape(row[key])}</textarea>` : `<input name="${key}" value="${escape(["amount", "balance"].includes(key) ? formatMoney(row[key]) : row[key])}" autocomplete="off" ${["amount", "balance"].includes(key) ? 'inputmode="decimal"' : ""}>`}</label>`,
     )
     .join("");
   $("#edit-form").elements.direction.value = row.direction;
-  $("#record-warnings").textContent = row.warnings
-    .map((w) => warningLabels[w] || w)
+  $("#record-warnings").textContent = visibleWarnings(row)
+    .map((w) => warningDescription(row, w))
     .join("；");
   $("#raw-record").textContent = JSON.stringify(row.raw_record, null, 2);
   const history = data.corrections.filter(
@@ -469,6 +667,13 @@ async function saveRecord(verified) {
 document.addEventListener("click", async (event) => {
   const b = event.target.closest("button");
   if (!b) return;
+  if (b.dataset.transferGroup) {
+    const key = b.dataset.transferGroup;
+    if (expandedTransfers.has(key)) expandedTransfers.delete(key);
+    else expandedTransfers.add(key);
+    renderTransactions();
+  }
+  if (b.dataset.objection) openObjectionEditor(b.dataset.objection);
   if (b.dataset.view) switchView(b.dataset.view);
   if (b.dataset.record)
     await openReview(
@@ -480,6 +685,30 @@ document.addEventListener("click", async (event) => {
       data.files.find((f) => f.file_id === b.dataset.file),
     );
   if (b.dataset.download) await download(b.dataset.download);
+  if (b.dataset.refund) {
+    const pair = [
+      ...(data.refunds?.links || []),
+      ...(data.refunds?.candidates || []),
+    ].find((p) => p.refund_id === b.dataset.refund);
+    if (!pair) return;
+    if (
+      b.dataset.status === "confirmed" &&
+      !confirm(
+        `请核对双方账号、原页及先后顺序。确认将 ${pair.original_amount} 支出与 ${pair.received_amount} 退款关联入库，未退差额 ${pair.difference}（${pair.difference_percent}%）？`,
+      )
+    )
+      return;
+    try {
+      await api("/api/refund", {
+        refund_id: pair.refund_id,
+        status: b.dataset.status,
+        fingerprints: pair.fingerprints,
+      });
+      await refresh();
+    } catch (e) {
+      notice(e.message, true);
+    }
+  }
   if (b.dataset.link) {
     try {
       await api("/api/link", {
@@ -493,6 +722,71 @@ document.addEventListener("click", async (event) => {
   }
 });
 $("#refresh").onclick = refresh;
+document.addEventListener("change", (event) => {
+  const id = event.target.dataset.selectRecord;
+  if (!id) return;
+  const row = data.transactions.find((r) => r.transaction_id === id);
+  if (event.target.checked) selectedRecords.set(id, row.revision);
+  else selectedRecords.delete(id);
+  updateSelection();
+});
+$("#select-page").onchange = (event) => {
+  for (const row of displayedRows.filter(
+    (r) => r.review_status === "pending",
+  )) {
+    if (event.target.checked)
+      selectedRecords.set(row.transaction_id, row.revision);
+    else selectedRecords.delete(row.transaction_id);
+  }
+  renderTransactions();
+};
+$("#verify-selected").onclick = async () => {
+  const records = [...selectedRecords].map(([transaction_id, revision]) => ({
+    transaction_id,
+    revision,
+  }));
+  if (
+    !records.length ||
+    !confirm(
+      `确认已人工核对选中的 ${records.length} 条记录，并统一标记为已核对？`,
+    )
+  )
+    return;
+  $("#verify-selected").disabled = true;
+  try {
+    await saveObjections();
+    const result = await api("/api/verify-selected", { records });
+    selectedRecords.clear();
+    await refresh();
+    notice(`已将 ${result.verified_count} 条记录标记为已核对。`);
+  } catch (e) {
+    notice(e.message, true);
+    updateSelection();
+  }
+};
+function applySidebar(collapsed) {
+  document.body.classList.toggle("workspace-collapsed", collapsed);
+  $(".sidebar").inert = collapsed;
+  $("#sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
+  $("#sidebar-toggle").setAttribute(
+    "aria-label",
+    collapsed ? "展开工作空间导航" : "收起工作空间导航",
+  );
+}
+try {
+  applySidebar(localStorage.getItem("bankscan-sidebar-collapsed") === "true");
+} catch {
+  applySidebar(false);
+}
+$("#sidebar-toggle").onclick = () => {
+  const collapsed = !document.body.classList.contains("workspace-collapsed");
+  applySidebar(collapsed);
+  try {
+    localStorage.setItem("bankscan-sidebar-collapsed", String(collapsed));
+  } catch {
+    /* 浏览器禁用存储时仍可收起导航。 */
+  }
+};
 $("#export").onclick = () => download("transactions");
 $("#start").onclick = async () => {
   try {
@@ -515,6 +809,7 @@ $("#shutdown").onclick = async () => {
   if (!confirm("关闭本地服务？正在进行的识别将停止，已保存结果会保留。"))
     return;
   try {
+    await saveObjections();
     await api("/api/shutdown", {});
     notice("工作台服务已关闭，可以关闭本页面。");
     clearInterval(poller);
@@ -522,11 +817,40 @@ $("#shutdown").onclick = async () => {
     notice(e.message, true);
   }
 };
-for (const id of ["search", "bank-filter", "direction-filter", "review-filter"])
+for (const id of [
+  "search",
+  "direction-filter",
+  "review-filter",
+  "refund-filter",
+])
   $("#" + id).addEventListener(id === "search" ? "input" : "change", () => {
     listPage = 1;
     renderTransactions();
   });
+$("#bank-options").addEventListener("change", (event) => {
+  const input = event.target;
+  if (!input.matches('input[type="checkbox"]')) return;
+  if (input.checked) selectedBanks.add(input.value);
+  else selectedBanks.delete(input.value);
+  renderBankFilter();
+  listPage = 1;
+  renderTransactions();
+});
+$("#clear-bank-filter").onclick = () => {
+  selectedBanks.clear();
+  renderBankFilter();
+  listPage = 1;
+  renderTransactions();
+};
+document.addEventListener("click", (event) => {
+  if (!$("#bank-filter").contains(event.target)) $("#bank-filter").open = false;
+});
+$("#bank-filter").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    $("#bank-filter").open = false;
+    $("#bank-filter-label").focus();
+  }
+});
 $("#prev").onclick = () => {
   listPage--;
   renderTransactions();
@@ -541,6 +865,10 @@ $("#source-page").onchange = () => {
 };
 $("#rotate-image").onclick = () => {
   imageRotation = (imageRotation + 90) % 360;
+  pageRotations.set(
+    `${currentFile.file_id}:${$("#source-page").value}`,
+    imageRotation,
+  );
   loadImage();
 };
 $("#page-records").onchange = async () => {
@@ -656,7 +984,7 @@ async function checkAI() {
   }
 }
 window.addEventListener("beforeunload", (e) => {
-  if (dirty) {
+  if (dirty || objectionDrafts.size || (typeof objectionEditorDirty === "function" && objectionEditorDirty())) {
     e.preventDefault();
     e.returnValue = "";
   }

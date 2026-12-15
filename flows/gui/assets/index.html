@@ -6,7 +6,10 @@
     <meta name="api-token" content="__API_TOKEN__" />
     <title>BankScanExtractor · 银行流水核对台</title>
     <link rel="stylesheet" href="/style.css" />
+    <script defer src="/money-display.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/objection-editor.js"></script>
+    <script defer src="/page-review.js"></script>
   </head>
   <body>
     <aside class="sidebar">
@@ -23,6 +26,7 @@
           <span>≡</span>流水核对 <b id="pending-count">0</b>
         </button>
         <button class="nav" data-view="links"><span>⇄</span>转账关联</button>
+        <button class="nav" data-view="refunds"><span>↩</span>退款核对</button>
         <button class="nav" data-view="history"><span>◷</span>处理记录</button>
       </nav>
       <div class="sidebar-bottom">
@@ -33,8 +37,18 @@
     </aside>
     <main>
       <header>
-        <div class="breadcrumb">
-          工作空间 <span>/</span> <strong id="view-name">识别任务</strong>
+        <div class="header-left">
+          <button
+            id="sidebar-toggle"
+            class="button subtle"
+            aria-label="收起工作空间导航"
+            aria-expanded="true"
+          >
+            ☰
+          </button>
+          <div class="breadcrumb">
+            工作空间 <span>/</span> <strong id="view-name">识别任务</strong>
+          </div>
         </div>
         <div class="header-right">
           <span id="ai-status" class="badge">正在检查本地 AI</span
@@ -120,15 +134,32 @@
         </div>
       </section>
       <section id="view-transactions" class="view" hidden>
+        <div class="selection-tools">
+          <button id="open-page-review" class="button">按银行／页面核对</button>
+          <button id="verify-selected" class="button primary" disabled>
+            多选条目通过核对</button
+          ><span id="selection-count" class="muted"
+            >勾选核对状态中的条目，可跨页选择</span
+          >
+          <button id="save-objections" class="button primary" disabled>批量保存</button>
+          <span id="objections-save-status" class="muted" role="status"></span>
+        </div>
         <div class="filters">
           <input
             id="search"
             type="search"
             placeholder="搜索姓名、完整账号、摘要或金额…"
             aria-label="搜索流水"
-          /><select id="bank-filter" aria-label="筛选银行">
-            <option value="">全部银行</option></select
-          ><select id="direction-filter" aria-label="筛选收支">
+          />
+          <details id="bank-filter" class="bank-filter">
+            <summary id="bank-filter-label" aria-label="筛选银行，可多选">全部银行</summary>
+            <div class="bank-filter-menu">
+              <button id="clear-bank-filter" class="text-button" type="button">显示全部银行</button>
+              <small>可多选；未勾选时显示全部</small>
+              <div id="bank-options" role="group" aria-label="选择银行"></div>
+            </div>
+          </details>
+          <select id="direction-filter" aria-label="筛选收支">
             <option value="">全部收支</option>
             <option value="inflow">收入</option>
             <option value="outflow">支出</option>
@@ -138,6 +169,10 @@
             <option value="pending">待核对</option>
             <option value="verified">已核对</option>
             <option value="excluded">已排除</option>
+          </select>
+          <select id="refund-filter" aria-label="全额退款显示方式">
+            <option value="">显示全额退款</option>
+            <option value="hide_full">不显示全额退款</option>
           </select>
         </div>
         <section class="panel">
@@ -149,8 +184,18 @@
                   <th>本方户名 / 账号</th>
                   <th>对方户名 / 账号</th>
                   <th>金额</th>
+                  <th title="原始流水记载的交易后余额">卡余额</th>
                   <th>摘要</th>
-                  <th>核对状态</th>
+                  <th>质证</th>
+                  <th>
+                    <label class="review-check"
+                      ><input
+                        type="checkbox"
+                        id="select-page"
+                        aria-label="勾选本页全部待核对条目"
+                      />核对状态</label
+                    >
+                  </th>
                   <th></th>
                 </tr>
               </thead>
@@ -173,6 +218,27 @@
         </div>
         <div id="links"></div>
       </section>
+      <section id="view-refunds" class="view" hidden>
+        <div class="section-note">
+          退款须先付款再收回，币种及本方账户一致，并核对收支对手。部分退款仅列出少退不超过原支出
+          5%
+          的候选，人工确认后才入库；金额与原始流水始终保留。全额退款两侧使用与参考项目一致的斜线底纹。
+        </div>
+        <div class="history-toolbar">
+          <h2 id="refund-summary">逐条检查退款</h2>
+          <div class="actions">
+            <button class="button subtle" data-download="refund_candidates">
+              导出待核对候选</button
+            ><button class="button subtle" data-download="refund_links">
+              导出已关联退款
+            </button>
+          </div>
+        </div>
+        <h2>需要人工核对的选项</h2>
+        <div id="refund-candidates"></div>
+        <h2>全额退款与已人工确认的退款</h2>
+        <div id="refund-links"></div>
+      </section>
       <section id="view-history" class="view" hidden>
         <div class="history-toolbar">
           <h2>持久化处理与修订记录</h2>
@@ -193,6 +259,34 @@
         <span>扫描件识别结果需要人工核对 · 数据仅保存在本机</span>
       </footer>
     </main>
+    <dialog id="objection-dialog" aria-labelledby="objection-title">
+      <div class="review-header">
+        <div><h2 id="objection-title">编辑质证内容</h2><small id="objection-context"></small></div>
+        <button id="close-objection" class="button subtle" aria-label="关闭质证窗口">关闭</button>
+      </div>
+      <div class="objection-editor-layout">
+        <section class="objection-writing">
+          <label for="objection-text">质证内容</label>
+          <textarea id="objection-text" maxlength="10000" placeholder="输入本条流水的质证内容…"></textarea>
+          <small>“输入”暂存到条目；“保存”直接覆盖当前条目的本地质证内容。</small>
+        </section>
+        <section class="objection-ai-pane" aria-label="本地 AI 交互">
+          <h3>本地 AI 助手</h3>
+          <div id="objection-chat" role="log" aria-live="polite"></div>
+          <label for="objection-ai-message">给本地 AI 的要求</label>
+          <textarea id="objection-ai-message" maxlength="4000" rows="3" placeholder="例如：保留事实和金额，将质证内容整理得更清楚。"></textarea>
+          <button id="apply-objection-ai" class="button subtle" disabled>采用 AI 回复到编辑框</button>
+        </section>
+      </div>
+      <div class="objection-editor-footer">
+        <p id="objection-message" role="status">修改先留在编辑框，输入后可跨页批量保存。</p>
+        <div class="actions">
+          <button id="stage-objection" class="button">输入</button>
+          <button id="ask-objection-ai" class="button">本地 AI 交互</button>
+          <button id="save-objection" class="button primary">保存</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="review-dialog">
       <div class="review-header">
         <div>
@@ -209,7 +303,13 @@
               <select id="source-page"></select
             ></label>
             <div class="actions">
-              <button id="rotate-image" class="button subtle" aria-label="顺时针旋转原页">↻</button>
+              <button
+                id="rotate-image"
+                class="button subtle"
+                aria-label="顺时针旋转原页"
+              >
+                ↻
+              </button>
               <button id="zoom-out" class="button subtle" aria-label="缩小">
                 −</button
               ><span id="zoom-label">100%</span
@@ -272,6 +372,110 @@
             </div>
           </form>
         </section>
+      </div>
+    </dialog>
+    <dialog id="page-review-dialog">
+      <div class="review-header">
+        <div>
+          <strong>按银行／页面核对</strong
+          ><small id="page-review-caption"
+            >对照原页，逐行查看收支金额，核完一次确认本页。</small
+          >
+        </div>
+        <button id="close-page-review" class="button subtle">关闭 ✕</button>
+      </div>
+      <div class="page-review-controls">
+        <label
+          >银行
+          <select id="page-review-bank"></select></label
+        ><label
+          >PDF
+          <select id="page-review-file"></select></label
+        ><label
+          >页码
+          <select id="page-review-page"></select></label
+        ><label
+          >顺序
+          <select id="page-review-order">
+            <option value="source">原页行序（推荐）</option>
+            <option value="time">时间升序</option>
+          </select></label
+        ><label class="review-check"
+          ><input
+            id="page-review-sync"
+            type="checkbox"
+            checked
+          />滚动联动</label
+        >
+      </div>
+      <div class="page-check-layout">
+        <section class="page-check-source">
+          <div class="source-toolbar">
+            <span>PDF 原页</span>
+            <div class="actions">
+              <button
+                id="page-review-rotate"
+                class="button subtle"
+                aria-label="旋转页面"
+              >
+                ↻</button
+              ><button
+                id="page-review-zoom-out"
+                class="button subtle"
+                aria-label="缩小页面"
+              >
+                −</button
+              ><span id="page-review-zoom-label">100%</span
+              ><button
+                id="page-review-zoom-in"
+                class="button subtle"
+                aria-label="放大页面"
+              >
+                ＋
+              </button>
+            </div>
+          </div>
+          <div id="page-review-source-scroll">
+            <p id="page-review-image-status">正在载入…</p>
+            <img id="page-review-image" alt="按页核对的 PDF 扫描原页" hidden />
+          </div>
+        </section>
+        <section class="page-check-list">
+          <div class="source-toolbar">
+            <span id="page-review-count"></span
+            ><span class="muted">同日记录保留原页先后顺序</span>
+          </div>
+          <div id="page-review-list-scroll">
+            <table id="page-review-table">
+              <thead>
+                <tr>
+                  <th>原页条目</th>
+                  <th>日期／时间</th>
+                  <th>支出</th>
+                  <th>收入</th>
+                  <th>卡余额</th>
+                  <th>状态</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="page-review-rows"></tbody>
+            </table>
+          </div>
+          <div id="page-review-totals"></div>
+        </section>
+      </div>
+      <div class="page-review-footer">
+        <div>
+          <p id="page-review-message" role="status">
+            联动按两侧滚动进度同步；可关闭联动，分别调整位置。
+          </p>
+          <small
+            >确认只更新本 PDF 当前页的有效条目，已排除条目保留原状态。</small
+          >
+        </div>
+        <button id="verify-page" class="button primary" disabled>
+          确认本页全部条目已核对
+        </button>
       </div>
     </dialog>
   </body>

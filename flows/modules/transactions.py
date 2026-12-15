@@ -17,6 +17,7 @@ BANK_NAMES = ("工商银行", "农业银行", "建设银行", "交通银行", "�
 
 def bank_identity(raw_name: str, filename_bank: str) -> tuple[str, list[str]]:
     text = re.sub(r"\s+", "", str(raw_name or ""))
+    filename_bank = next((name for name in BANK_NAMES if name in filename_bank), filename_bank)
     canonical = next((name for name in BANK_NAMES if name in text), "")
     if not canonical and "银行" in text:
         canonical = text.split("银行", 1)[0] + "银行"

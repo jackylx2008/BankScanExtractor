@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flows.context import AppContext
 from flows.modules.config_loader import load_settings
-from flows.modules.instance_lock import InstanceLock
+from flows.modules.instance_lock import InstanceAlreadyRunning, InstanceLock, find_running_instance
 from flows.modules.storage import Repository
 from flows.workflows.scan import ScanWorkflow
 from logging_config import configure_utf8_stdio, setup_logger
@@ -24,10 +24,15 @@ def main():
     configure_utf8_stdio()
     settings = load_settings(Path(__file__).resolve().parents[1])
     setup_logger(settings.app["log_level"], entry_name="scan")
-    instance = InstanceLock(settings.output_dir)
+    try:
+        instance = InstanceLock(settings.output_dir)
+    except InstanceAlreadyRunning:
+        url = find_running_instance(settings.output_dir)
+        print(f"数据目录正在使用，请通过已有工作台启动识别：{url}" if url else "数据目录正在使用，请先关闭现有工作台或批处理后重试。")
+        return 1
     workflow = None
     try:
-        repo = Repository(settings.output_dir, int(settings.scan["transfer_days"]))
+        repo = Repository(settings.output_dir, int(settings.scan["transfer_days"]), int(settings.scan.get("refund_window_days", 31)))
         workflow = ScanWorkflow(AppContext(settings, repo))
         workflow.run()
         status = workflow.status()

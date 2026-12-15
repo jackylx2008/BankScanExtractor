@@ -40,6 +40,13 @@ def page_count(path: Path) -> int:
         return len(doc)
 
 
+def preview_rotation(path: Path, page_number: int) -> int:
+    """核对窗口优先横向阅读；PDF 已有的旋转元数据由渲染器处理。"""
+    with pymupdf.open(path) as doc:
+        rect = doc[page_number - 1].rect
+        return 90 if rect.height > rect.width else 0
+
+
 def render_page(path: Path, page_number: int, dpi: int = 180, max_side: int = 3200, rotation: int = 0) -> bytes:
     if rotation not in (0, 90, 180, 270):
         raise ValueError("旋转角度应为 0、90、180 或 270")

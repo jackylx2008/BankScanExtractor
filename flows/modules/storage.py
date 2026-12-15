@@ -12,6 +12,7 @@ from pathlib import Path
 
 from flows.modules.transactions import FIELDS, NORMALIZATION_VERSION, bank_identity, derive, normalize
 from flows.modules.transfers import find_transfers
+from flows.modules.refunds import annotate, find_refunds
 from logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -45,11 +46,12 @@ def atomic_jsonl(path: Path, rows: list[dict]) -> None:
 
 
 class Repository:
-    def __init__(self, directory: Path, transfer_days: int = 1):
+    def __init__(self, directory: Path, transfer_days: int = 1, refund_days: int = 31):
         directory.mkdir(parents=True, exist_ok=True)
         self.directory = directory
         self.lock = threading.RLock()
         self.transfer_days = transfer_days
+        self.refund_days = refund_days
         self.rows = []
         self.export_error = False
         path = directory / "state.jsonl"
@@ -107,6 +109,34 @@ class Repository:
         with self.lock:
             return copy.deepcopy(self._links())
 
+    def refunds(self) -> dict:
+        with self.lock:
+            return find_refunds(self.of_type("transaction"), self.of_type("refund_decision"), self.refund_days)
+
+    def reviewed_transactions(self) -> list[dict]:
+        with self.lock:
+            return annotate(self.of_type("transaction"), self.refunds(), include_candidates=True)
+
+    def decide_refund(self, refund_id: str, status: str, fingerprints: dict) -> None:
+        if status not in ("confirmed", "rejected", "candidate"):
+            raise ValueError("无效的退款核对状态")
+        with self.lock:
+            result = self.refunds()
+            choices = result["links"] + result["candidates"]
+            pair = next((p for p in choices if p["refund_id"] == refund_id), None)
+            if not pair or pair["fingerprints"] != fingerprints:
+                raise ValueError("流水已修改或候选已失效，请刷新并重新核对")
+            ids = set(pair["outflow_ids"] + pair["inflow_ids"])
+            if status == "confirmed" and any(p["refund_id"] != refund_id and ids.intersection(p["outflow_ids"] + p["inflow_ids"]) for p in result["links"]):
+                raise ValueError("其中一笔已有关联退款，请先排除原关联")
+            record = {"type": "refund_decision", "refund_id": refund_id, "status": status,
+                      "fingerprints": fingerprints, "at": now(), "pair_type": pair["pair_type"]}
+            # 保留每次人工决定的事件，最新决定单独覆盖；候选本身不写入权威库。
+            rows = [r for r in self.rows if not (r["type"] == "refund_decision" and r["refund_id"] == refund_id)]
+            event = {"type": "event", "action": "refund_reviewed", "at": now(), "refund_id": refund_id,
+                     "status": status, "pair_type": pair["pair_type"], "fingerprints": fingerprints}
+            self._commit(rows + [record, event])
+
     def _export(self, strict: bool = False) -> None:
         self.export_error = False
         exports = {}
@@ -116,6 +146,10 @@ class Repository:
             exports[filename] = [r for r in self.rows if r["type"] == kind
                                  and (kind != "transaction" or r["review_status"] != "excluded")]
         exports["transfer_links"] = self._links()
+        refunds = self.refunds()
+        exports["transactions"] = annotate(exports["transactions"], refunds)
+        exports["refund_links"] = refunds["links"]
+        exports["refund_candidates"] = refunds["candidates"]
         for filename, rows in exports.items():
             try:
                 atomic_jsonl(self.directory / f"{filename}.jsonl", rows)
@@ -141,7 +175,7 @@ class Repository:
             old_rows = [r for r in self.rows if r["type"] == "transaction" and r["file_id"] == file_id and r["page_number"] == number]
             archive = []
             if old_page:
-                protected = any(r["revision"] > 0 or r["review_status"] != "pending" or r.get("raw_record", {}).get("manual_entry") for r in old_rows)
+                protected = any(r["revision"] > 0 or r["review_status"] != "pending" or r.get("objection_revision", 0) > 0 or r.get("raw_record", {}).get("manual_entry") for r in old_rows)
                 if old_page.get("recognition_version", 0) == metadata.get("recognition_version", 0) or protected:
                     raise ValueError("已完成页不可覆盖，请保留人工核对结果")
                 archive = [{"type": "page_archive", "file_id": file_id, "page_number": number, "at": now(),
@@ -184,6 +218,105 @@ class Repository:
                      "after": {k: row.get(k) for k in (*FIELDS, "review_status")}, "revision": 0, "action": "manual_add"}
             self._commit(self.rows + [row, audit])
             return copy.deepcopy(row)
+
+    def edit_objection(self, transaction_id: str, text: str, revision: int) -> dict:
+        return self.edit_objections([{"transaction_id": transaction_id, "text": text, "revision": revision}])[0]
+
+    def edit_objections(self, records: list[dict]) -> list[dict]:
+        """全部校验后一次覆盖质证内容，财务版本及已确认关联保持有效。"""
+        if not isinstance(records, list) or not records or len(records) > 1000:
+            raise ValueError("请提供 1 到 1000 条质证内容")
+        with self.lock:
+            indexed = {r["transaction_id"]: r for r in self.rows if r["type"] == "transaction"}
+            updates, audits, saved = {}, [], []
+            for item in records:
+                if not isinstance(item, dict) or not isinstance(item.get("transaction_id"), str):
+                    raise ValueError("质证记录格式错误")
+                key, text, revision = item["transaction_id"], item.get("text"), item.get("revision")
+                if not isinstance(text, str) or len(text) > 10000:
+                    raise ValueError("质证内容需为不超过 10000 字的文字")
+                if key in updates:
+                    raise ValueError("质证记录重复")
+                old = indexed.get(key)
+                if old is None:
+                    raise KeyError("流水不存在")
+                if type(revision) is not int or old.get("objection_revision", 0) != revision:
+                    raise ValueError("质证已在其他窗口修改，请刷新后重新核对；本批未保存")
+                stamp = now()
+                updated = {**old, "objection": text, "objection_revision": revision + 1, "objection_updated_at": stamp}
+                updates[key] = updated
+                fields = (*FIELDS, "review_status", "objection")
+                audits.append({"type": "correction", "action": "objection_edit", "transaction_id": key,
+                               "at": stamp, "before": {k: old.get(k) for k in fields},
+                               "after": {k: updated.get(k) for k in fields}, "revision": revision + 1})
+                saved.append({"transaction_id": key, "text": text, "revision": revision + 1, "updated_at": stamp})
+            self._commit([updates.get(r["transaction_id"], r) if r["type"] == "transaction" else r for r in self.rows] + audits)
+            return saved
+
+    def verify_selected(self, records: list[dict]) -> int:
+        if not isinstance(records, list) or not records or len(records) > 1000:
+            raise ValueError("请勾选 1 到 1000 条记录")
+        with self.lock:
+            indexed = {r["transaction_id"]: r for r in self.rows if r["type"] == "transaction"}
+            updates, audits = {}, []
+            for item in records:
+                if not isinstance(item, dict) or item.get("transaction_id") not in indexed:
+                    raise ValueError("选中记录不存在，请刷新")
+                key = item["transaction_id"]
+                old = indexed[key]
+                if key in updates:
+                    raise ValueError("选中记录重复")
+                if old["revision"] != item.get("revision"):
+                    raise ValueError("选中记录已在其他窗口修改，请刷新后重新勾选")
+                if old["review_status"] == "excluded":
+                    raise ValueError("已排除的记录不可批量通过核对")
+                value = derive(old, strict=True)
+                if value["validation_warnings"]:
+                    raise ValueError(f"选中第 {old['page_number']} 页第 {old['row_index']} 条关键字段不完整，请先单独修正；本批未保存")
+                value.update(review_status="verified", revision=old["revision"] + 1, updated_at=now())
+                updates[key] = value
+                audits.append({"type": "correction", "action": "batch_verify", "transaction_id": key, "at": now(),
+                               "before": {k: old.get(k) for k in (*FIELDS, "review_status")},
+                               "after": {k: value.get(k) for k in (*FIELDS, "review_status")}, "revision": value["revision"]})
+            # 全部校验完成后一次性提交，失败时不会只通过部分条目。
+            from flows.modules.refunds import fingerprint
+
+            def preserved(row):
+                if row["type"] == "transaction":
+                    return updates.get(row["transaction_id"], row)
+                if row["type"] == "decision":
+                    versions = dict(row["versions"])
+                    for key in updates:
+                        if versions.get(key) == indexed[key]["revision"]:
+                            versions[key] = updates[key]["revision"]
+                    return {**row, "versions": versions}
+                if row["type"] == "refund_decision":
+                    values = dict(row["fingerprints"])
+                    for key in updates:
+                        if values.get(key) == fingerprint(indexed[key]):
+                            values[key] = fingerprint(updates[key])
+                    return {**row, "fingerprints": values}
+                return row
+
+            self._commit([preserved(r) for r in self.rows] + audits)
+            return len(updates)
+
+    def verify_page(self, file_id: str, page_number: int, records: list[dict]) -> int:
+        with self.lock:
+            if not any(r["type"] == "page" and r["file_id"] == file_id and r["page_number"] == page_number and r["status"] == "done" for r in self.rows):
+                raise ValueError("本页识别尚未完成，请先完成识别")
+            rows = [r for r in self.rows if r["type"] == "transaction" and r["file_id"] == file_id
+                    and r["page_number"] == page_number and r["review_status"] != "excluded"]
+            if not rows:
+                raise ValueError("本页没有可核对的流水")
+            if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+                raise ValueError("页核对请求格式错误")
+            expected = {r["transaction_id"]: r["revision"] for r in rows}
+            supplied = {r.get("transaction_id"): r.get("revision") for r in records}
+            if len(records) != len(expected) or supplied != expected:
+                raise ValueError("本页条目已增删或修改，请刷新后重新核对整页")
+            pending = [{"transaction_id": r["transaction_id"], "revision": r["revision"]} for r in rows if r["review_status"] != "verified"]
+            return self.verify_selected(pending) if pending else 0
 
     def exclude(self, transaction_id: str, revision: int, excluded: bool) -> dict:
         with self.lock:

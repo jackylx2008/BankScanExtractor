@@ -15,6 +15,7 @@ def test_workbench_review_edit_filter_link_export(tmp_path):
 
     ctx = context(tmp_path, 1)
     a, b = pair()
+    a["balance"], b["balance"] = "0.00", ""
     file = ScanWorkflow(ctx).inventory()["files"][0]
     for row in (a, b):
         row["file_id"], row["source_file"] = file["file_id"], file["name"]
@@ -34,10 +35,14 @@ def test_workbench_review_edit_filter_link_export(tmp_path):
             page.wait_for_function("() => document.querySelector('#row-count').textContent==='2'")
             page.locator('[data-view="transactions"]').click()
             assert page.locator("#transactions img").count() == 0
+            assert page.locator("#transactions tr.bank-transfer").count() == 2
+            assert page.locator("#transactions .balance").all_text_contents() == ["0.00", "—"]
+            assert page.locator("#view-transactions th").all_text_contents()[3:5] == ["金额", "卡余额"]
             page.locator("#transactions [data-record]").first.click()
             page.locator("#source-image").wait_for(state="visible")
+            page.wait_for_function("() => document.querySelector('#source-image').naturalWidth > document.querySelector('#source-image').naturalHeight")
             page.locator(".source-toolbar #rotate-image").click()
-            page.wait_for_function("() => document.querySelector('#source-image').naturalWidth > document.querySelector('#source-image').naturalHeight && !document.querySelector('#source-image').hidden")
+            page.wait_for_function("() => document.querySelector('#source-image').naturalWidth < document.querySelector('#source-image').naturalHeight && !document.querySelector('#source-image').hidden")
             page.locator('textarea[name="summary"]').fill("人工修订摘要")
             page.locator("#verify").click()
             page.wait_for_function("() => document.querySelector('#save-message').textContent.includes('已保存并标记')")
