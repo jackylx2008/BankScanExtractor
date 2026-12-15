@@ -40,8 +40,10 @@ def page_count(path: Path) -> int:
         return len(doc)
 
 
-def render_page(path: Path, page_number: int, dpi: int = 180, max_side: int = 3200) -> bytes:
+def render_page(path: Path, page_number: int, dpi: int = 180, max_side: int = 3200, rotation: int = 0) -> bytes:
+    if rotation not in (0, 90, 180, 270):
+        raise ValueError("旋转角度应为 0、90、180 或 270")
     with pymupdf.open(path) as doc:
         page = doc[page_number - 1]
         scale = min(dpi / 72, max_side / max(page.rect.width, page.rect.height))
-        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
+        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale).prerotate(rotation), alpha=False).tobytes("png")

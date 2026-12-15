@@ -11,7 +11,7 @@ from flows.gui.server import create_server
 from flows.modules.config_loader import Settings, expand, load_settings
 from flows.modules.instance_lock import InstanceLock
 from flows.modules.local_ai import LocalAI, RECOGNITION_VERSION, parse_response
-from flows.modules.pdf_source import discover
+from flows.modules.pdf_source import discover, render_page
 from flows.modules.storage import Repository
 from flows.modules.transactions import normalize
 from flows.modules.transfers import find_transfers
@@ -57,6 +57,18 @@ def test_discover_strict_top_level_hash(tmp_path):
     files, ignored = discover(tmp_path)
     assert len(files) == 2 and len(ignored) == 3
     assert files[0]["file_id"] == files[1]["file_id"]
+
+
+def test_page_rotation_is_preview_only(tmp_path):
+    path = tmp_path / "sample.pdf"
+    pdf(path)
+    original = path.read_bytes()
+    normal = pymupdf.Pixmap(render_page(path, 1, 72, 500))
+    rotated = pymupdf.Pixmap(render_page(path, 1, 72, 500, 90))
+    assert (normal.width, normal.height) == (rotated.height, rotated.width)
+    assert path.read_bytes() == original
+    with pytest.raises(ValueError):
+        render_page(path, 1, rotation=45)
 
 
 def test_settings_precedence_and_cloud_root(tmp_path):

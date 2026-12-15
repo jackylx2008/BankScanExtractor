@@ -26,7 +26,8 @@ let activeView = "overview",
   zoom = 100,
   dirty = false,
   lastProgress = "",
-  imageGeneration = 0;
+  imageGeneration = 0,
+  imageRotation = 0;
 const labels = {
   new: "未处理",
   processing: "识别中",
@@ -312,7 +313,7 @@ async function loadImage() {
   $("#source-image").hidden = true;
   try {
     const r = await fetch(
-      `/api/page?file_id=${currentFile.file_id}&page=${$("#source-page").value}`,
+      `/api/page?file_id=${currentFile.file_id}&page=${$("#source-page").value}&rotation=${imageRotation}`,
       { headers: { "X-Workbench-Token": token } },
     );
     if (!r.ok) {
@@ -396,6 +397,7 @@ async function openReview(row, file) {
     (_, i) => `<option value="${i + 1}">第 ${i + 1} / ${count} 页</option>`,
   ).join("");
   $("#source-page").value = row ? row.page_number : 1;
+  imageRotation = 0;
   if (!$("#review-dialog").open) $("#review-dialog").showModal();
   await loadImage();
 }
@@ -533,7 +535,14 @@ $("#next").onclick = () => {
   listPage++;
   renderTransactions();
 };
-$("#source-page").onchange = loadImage;
+$("#source-page").onchange = () => {
+  imageRotation = 0;
+  loadImage();
+};
+$("#rotate-image").onclick = () => {
+  imageRotation = (imageRotation + 90) % 360;
+  loadImage();
+};
 $("#page-records").onchange = async () => {
   const row = data.transactions.find(
     (r) => r.transaction_id === $("#page-records").value,

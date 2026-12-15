@@ -85,7 +85,8 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                     number = int(query.get("page", ["1"])[0])
                     if number < 1 or number > page_count(path):
                         raise ValueError("页码超出范围")
-                    self.send(200, render_page(path, number, 200, 3800), "image/png")
+                    rotation = int(query.get("rotation", ["0"])[0])
+                    self.send(200, render_page(path, number, 200, 3800, rotation), "image/png")
                 elif url.path == "/api/download":
                     name = query.get("name", ["transactions"])[0]
                     if name not in ("transactions", "processing", "transfer_links", "corrections", "pages", "events"):
