@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,6 +15,16 @@ from logging_config import get_logger
 
 logger = get_logger(__name__)
 ASSETS = Path(__file__).parent / "assets"
+
+
+class LocalHTTPServer(ThreadingHTTPServer):
+    # Windows 的 SO_REUSEADDR 可能让两个应用同时绑定同一端口，必须独占。
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServer:
@@ -147,9 +158,9 @@ def create_server(workflow: ScanWorkflow, port: int = 8765) -> ThreadingHTTPServ
                 self.send(500, {"error": "操作失败，请检查输出目录的写入权限"})
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = LocalHTTPServer(("127.0.0.1", port), Handler)
     except OSError:
         logger.warning("配置端口不可用，自动选择空闲端口")
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = LocalHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     return server

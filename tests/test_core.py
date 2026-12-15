@@ -365,3 +365,14 @@ def test_http_security_source_and_edit(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_occupied_port_uses_distinct_listener(tmp_path):
+    workflow = ScanWorkflow(context(tmp_path, 1))
+    first = create_server(workflow, 0)
+    second = create_server(workflow, first.server_address[1])
+    try:
+        assert first.server_address[1] != second.server_address[1]
+    finally:
+        first.server_close()
+        second.server_close()
