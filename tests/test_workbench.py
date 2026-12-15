@@ -36,6 +36,8 @@ def test_workbench_review_edit_filter_link_export(tmp_path):
             assert page.locator("#transactions img").count() == 0
             page.locator("#transactions [data-record]").first.click()
             page.locator("#source-image").wait_for(state="visible")
+            page.locator(".source-toolbar #rotate-image").click()
+            page.wait_for_function("() => document.querySelector('#source-image').naturalWidth > document.querySelector('#source-image').naturalHeight && !document.querySelector('#source-image').hidden")
             page.locator('textarea[name="summary"]').fill("人工修订摘要")
             page.locator("#verify").click()
             page.wait_for_function("() => document.querySelector('#save-message').textContent.includes('已保存并标记')")
