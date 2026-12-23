@@ -38,6 +38,7 @@ let displayedRows = [];
 const shortWarningLabels = {
   bank_file_mismatch: "页内银行与文件名不同",
   bank_name_from_filename: "银行主体采用文件名",
+  bank_name_from_card: "按本方卡号归为工商银行",
   row_count_mismatch: "AI 声明行数与条目数不一致",
   low_confidence: "识别置信度较低",
 };
@@ -60,6 +61,7 @@ const labels = {
 const warningLabels = {
   bank_file_mismatch: "页内银行与文件名不同，已采用页内银行，请对照原页确认",
   bank_name_from_filename: "银行名称按全称／简称统一展示",
+  bank_name_from_card: "本方卡号以 622203 开头，按卡号归为工商银行",
   row_count_mismatch:
     "本页 AI 声明行数与实际返回条目不一致，请逐页检查是否漏行或重复",
   low_confidence: "识别置信度较低",
@@ -95,6 +97,7 @@ const fieldLabels = {
   channel: "交易渠道",
   transaction_reference: "交易流水号",
   merchant: "商户",
+  transaction_location: "交易场所",
   summary: "摘要 / 附言",
 };
 function badge(status) {
@@ -236,13 +239,16 @@ function renderTransactions() {
   const q = $("#search").value.toLowerCase(),
     dir = $("#direction-filter").value,
     review = $("#review-filter").value,
-    refundFilter = $("#refund-filter").value;
+    refundFilter = $("#refund-filter").value,
+    mergeFilter = $("#merge-filter");
+  mergeFilter.hidden = !data.transactions.some((r) => r.merged_sources?.length);
   const rows = data.transactions.filter(
     (r) =>
       (review || r.review_status !== "excluded") &&
       (!selectedBanks.size || selectedBanks.has(r.bank_name || "")) &&
       (!dir || r.direction === dir) &&
       (!review || r.review_status === review) &&
+      (mergeFilter.value !== "differences" || Object.keys(r.merge_differences || {}).length) &&
       (refundFilter !== "hide_full" || !r.is_cancelled_refund) &&
       (!q ||
         Object.keys(fieldLabels).some((k) =>
@@ -271,7 +277,7 @@ function renderTransactions() {
             : ledgerRowHTML(e, transferRows),
         )
         .join("")
-    : `<tr><td colspan="9">${empty("暂无流水记录")}</td></tr>`;
+    : `<tr><td colspan="11">${empty("暂无流水记录")}</td></tr>`;
   $("#result-count").textContent =
     `共 ${rows.length} 条流水，合并展示为 ${entries.length} 个条目 · 每页 30 个条目`;
   $("#page-number").textContent = `${listPage} / ${max}`;
@@ -281,13 +287,13 @@ function renderTransactions() {
   if (typeof updateObjectionSaveButton === "function") updateObjectionSaveButton();
 }
 function ledgerRowHTML(r, transferRows) {
-  return `<tr class="${r.is_cancelled_refund ? "cancelled-refund" : r.refund_pair_type === "partial" ? "refund-difference" : transferRows.has(r.transaction_id) ? "bank-transfer" : ""}"><td>${escape(r.transaction_time || "日期待核对")}<small>${escape(r.bank_name)} · 第 ${r.page_number} 页 / 第 ${r.row_index} 行</small></td><td>${escape(r.account_full_name || "户名待核对")}<small>${escape(r.account_number || "账号待核对")}</small></td><td class="party-cell"><span class="party-name" title="${escape(r.counterparty || "")}">${escape(r.counterparty || "—")}</span><small title="${escape(r.counterparty_account)}">${escape(r.counterparty_account)}</small></td><td class="amount ${r.direction}">${r.direction === "inflow" ? "+" : r.direction === "outflow" ? "−" : ""}${escape(formatMoney(r.amount) || "待核对")}${moneyMeta(r.amount, r.currency)}</td><td class="balance" title="原始流水记载的交易后卡余额">${balanceText(r)}${moneyMeta(r.balance, r.currency)}</td><td class="summary-cell">${escape(r.summary || "—")}${refundNote(r)}${transferNote(r, transferRows.get(r.transaction_id))}</td>${objectionCell(r)}<td class="review-cell">${reviewCell(r)}</td><td><button class="text-button" data-record="${r.transaction_id}">核对 →</button></td></tr>`;
+  return `<tr class="${r.is_cancelled_refund ? "cancelled-refund" : r.refund_pair_type === "partial" ? "refund-difference" : transferRows.has(r.transaction_id) ? "bank-transfer" : ""}"><td>${escape(r.transaction_time || "日期待核对")}<small>${escape(r.bank_name)} · 第 ${r.page_number} 页 / 第 ${r.row_index} 行</small></td><td>${escape(r.account_full_name || "户名待核对")}<small>账号：${escape(r.account_number || "待核对")}</small><small>卡号：${escape(r.card_number || "未识别")}</small></td><td class="party-cell"><span class="party-name" title="${escape(r.counterparty || "")}">${escape(r.counterparty || "—")}</span><small title="${escape(r.counterparty_account)}">${escape(r.counterparty_account)}</small></td><td class="amount ${r.direction}">${r.direction === "inflow" ? "+" : r.direction === "outflow" ? "−" : ""}${escape(formatMoney(r.amount) || "待核对")}${moneyMeta(r.amount, r.currency)}</td><td class="balance" title="原始流水记载的交易后卡余额">${balanceText(r)}${moneyMeta(r.balance, r.currency)}</td><td class="summary-cell">${escape(r.summary || "—")}${refundNote(r)}${transferNote(r, transferRows.get(r.transaction_id))}</td><td class="location-cell">${escape(r.transaction_location || "—")}</td>${objectionCell(r)}${objectionCell(r, "explanation")}<td class="review-cell">${reviewCell(r)}</td><td class="review-action-cell"><button class="text-button" data-record="${r.transaction_id}" title="查看原始 PDF；已核对条目仍可打开">核对 →</button></td></tr>`;
 }
 function transferGroupHTML(group, transferRows) {
   const open = expandedTransfers.has(group.key);
   const accounts = [...group.accounts.values()];
   const party = (items) => items.map(({row}) =>
-    `${escape(row.bank_name)} · ${escape(row.account_full_name)}<small>${escape(row.account_number)}</small>`
+    `${escape(row.bank_name)} · ${escape(row.account_full_name)}<small>账号：${escape(row.account_number)}</small><small>卡号：${escape(row.card_number || "未识别")}</small>`
   ).join("");
   const sources = accounts.filter((a) => a.net < 0n),
     destinations = accounts.filter((a) => a.net > 0n);
@@ -296,11 +302,12 @@ function transferGroupHTML(group, transferRows) {
     `<small title="${escape(p.out.account_number)} → ${escape(p.inc.account_number)}">${escape(p.out.bank_name)} → ${escape(p.inc.bank_name)}：${formatMoney(centsValue(p.cents))}</small>`
   ).join("");
   return (
-    `<tr class="bank-transfer transfer-group"><td>${escape(group.day)}<small>同日关联转账 · ${group.pairs.length} 笔 · ${group.rows.length} 条原流水</small></td><td>${party(sources.length ? sources : accounts)}</td><td>${destinations.length ? party(destinations) : "同日转入转出相抵"}</td><td class="amount" title="同日各卡转入转出相抵后的净转移金额，中转不重复累计">${formatMoney(group.amount)}${moneyMeta(group.amount, group.currency)}<small>净转移金额</small></td><td>各卡余额<small>展开明细查看</small></td><td>同日同一人的银行卡转账${paths}<small>中转抵销；各笔原流水保留</small></td><td>质证按原流水记录<small>展开后分别填写</small></td><td>转账关联已确认<small>原流水核对状态见明细</small></td><td><button class="text-button" data-transfer-group="${key}">${open ? "收起明细" : "展开明细"}</button></td></tr>` +
+    `<tr class="bank-transfer transfer-group"><td>${escape(group.day)}<small>同日关联转账 · ${group.pairs.length} 笔 · ${group.rows.length} 条原流水</small></td><td>${party(sources.length ? sources : accounts)}</td><td>${destinations.length ? party(destinations) : "同日转入转出相抵"}</td><td class="amount" title="同日各卡转入转出相抵后的净转移金额，中转不重复累计">${formatMoney(group.amount)}${moneyMeta(group.amount, group.currency)}<small>净转移金额</small></td><td>各卡余额<small>展开明细查看</small></td><td>同日同一人的银行卡转账${paths}<small>中转抵销；各笔原流水保留</small></td><td>交易场所见明细</td><td>质证按原流水记录<small>展开后分别填写</small></td><td>说明按原流水记录<small>展开后分别填写</small></td><td class="review-cell">转账关联已确认<small>原流水核对状态见明细</small></td><td class="review-action-cell"><button class="text-button" data-transfer-review="${group.rows[0].transaction_id}" title="查看首笔原页；展开后可逐笔核对">核对 →</button><button class="text-button" data-transfer-group="${key}">${open ? "收起" : "展开"}</button></td></tr>` +
     (open ? group.rows.map((r) => ledgerRowHTML(r, transferRows)).join("") : "")
   );
 }
 function visibleWarnings(row) {
+  if (row.review_status === "verified") return [];
   return (row.warnings || []).filter(
     (w) =>
       w !== "bank_name_from_filename" &&
@@ -334,25 +341,33 @@ function warningDescription(row, code) {
   return warningLabels[code] || code;
 }
 function reviewCell(row) {
+  const warnings = visibleWarnings(row);
+  const sources = row.merged_sources?.length
+    ? `<small>${Object.keys(row.merge_differences || {}).length ? "双源字段有差异" : "双源"}</small>`
+    : "";
   return `<label class="review-check"><input type="checkbox" data-select-record="${row.transaction_id}" aria-label="勾选第 ${row.page_number} 页第 ${row.row_index} 条" ${selectedRecords.has(row.transaction_id) ? "checked" : ""} ${row.review_status !== "pending" ? "disabled" : ""}>${badge(row.review_status)}</label>${
-    visibleWarnings(row).length
-      ? `<ul class="row-warnings">${visibleWarnings(row)
+    warnings.length
+      ? `<ul class="row-warnings">${warnings
           .map(
             (w) =>
               `<li title="${escape(warningDescription(row, w))}">${escape(w === "row_count_mismatch" ? countWarningLabel(row) : shortWarningLabels[w] || warningLabels[w] || w)}</li>`,
           )
           .join("")}</ul>`
       : ""
-  }`;
+  }${sources}`;
 }
-function objectionCell(row) {
-  const draft = objectionDrafts.get(row.transaction_id);
-  const text = draft ? draft.text : row.objection || "";
-  return `<td class="objection-cell"><button type="button" class="objection-preview" data-objection="${row.transaction_id}" aria-label="编辑第 ${row.page_number} 页第 ${row.row_index} 条质证" title="点击编辑质证内容">${text ? escape(text) : '<span class="muted">输入质证内容</span>'}</button><div class="objection-footer"><span class="objection-status" role="status">${draft ? (draft.error ? "保存失败" : "未保存") : row.objection_updated_at ? "已保存" : ""}</span></div></td>`;
+function noteKey(id, field = "objection") {
+  return field === "objection" ? id : `${field}:${id}`;
 }
-function objectionStatus(id, text, error = "") {
+function objectionCell(row, field = "objection") {
+  const label = field === "explanation" ? "说明" : "质证";
+  const draft = objectionDrafts.get(noteKey(row.transaction_id, field));
+  const text = draft ? draft.text : row[field] || "";
+  return `<td class="objection-cell"><button type="button" class="objection-preview" data-${field}="${row.transaction_id}" aria-label="编辑第 ${row.page_number} 页第 ${row.row_index} 条${label}" title="点击编辑${label}内容">${text ? escape(text) : `<span class="muted">输入${label}内容</span>`}</button><div class="objection-footer"><span class="objection-status" role="status">${draft ? (draft.error ? "保存失败" : "未保存") : row[field + "_updated_at"] ? "已保存" : ""}</span></div></td>`;
+}
+function objectionStatus(id, text, error = "", field = "objection") {
   const cell = document
-    .querySelector(`[data-objection="${id}"]`)
+    .querySelector(`[data-${field}="${id}"]`)
     ?.closest("td");
   if (cell) {
     const status = cell.querySelector(".objection-status");
@@ -380,7 +395,7 @@ function updateSelection() {
 function linkTransaction(id) {
   const r = data.transactions.find((r) => r.transaction_id === id);
   if (!r) return "";
-  return `<div class="link-transaction"><strong>${escape(r.account_full_name)} <span class="muted">${escape(r.bank_name)}</span></strong>${escape(r.account_number)}<small>${escape(r.transaction_time)} · ${r.direction === "outflow" ? "转出" : "转入"} ${escape(moneyInline(r.amount))} ${escape(r.currency)} · 卡余额 ${balanceText(r)}</small><small>对方：${escape(r.counterparty || "未识别")} · ${escape(r.counterparty_account || "账号未识别")}</small><small>${escape(r.merchant)} · ${escape(r.summary)}</small><small>${escape(r.source_file)} · 第 ${r.page_number} 页，第 ${r.row_index} 条</small><button class="text-button" data-record="${r.transaction_id}">对照原页 ↗</button></div>`;
+  return `<div class="link-transaction"><strong>${escape(r.account_full_name)} <span class="muted">${escape(r.bank_name)}</span></strong>账号：${escape(r.account_number)}<small>卡号：${escape(r.card_number || "未识别")}</small><small>${escape(r.transaction_time)} · ${r.direction === "outflow" ? "转出" : "转入"} ${escape(moneyInline(r.amount))} ${escape(r.currency)} · 卡余额 ${balanceText(r)}</small><small>对方：${escape(r.counterparty || "未识别")} · ${escape(r.counterparty_account || "账号未识别")}</small><small>${escape(r.merchant)} · ${escape(r.summary)}</small><small>${escape(r.source_file)} · 第 ${r.page_number} 页，第 ${r.row_index} 条</small><button class="text-button" data-record="${r.transaction_id}">对照原页 ↗</button></div>`;
 }
 function balanceText(row) {
   return row.balance === "" || row.balance == null
@@ -566,6 +581,13 @@ function fillForm(row) {
   $("#edit-form").hidden = !row;
   $("#save-message").textContent = "";
   if (!row) return;
+  const evidence = row.merged_sources || [];
+  $("#merged-evidence").hidden = !evidence.length;
+  $("#merged-source-details").innerHTML = evidence.map((source) =>
+    `<p><button type="button" class="text-button" data-file="${escape(source.file_id)}" data-source-page="${source.page_number}" data-source-row="${source.row_index}">查看另一来源 ↗</button> ${escape(source.source_file)} · 第 ${source.page_number} 页 / 第 ${source.row_index} 行</p>`,
+  ).join("") + Object.entries(row.merge_differences || {}).map(([key, values]) =>
+    `<p>${escape(fieldLabels[key] || ({ objection: "质证", explanation: "说明" })[key] || key)}<br>主来源记录 ${escape(values.primary)}<br>另一来源记录 ${escape(values.secondary)}</p>`,
+  ).join("");
   $("#exclude-record").textContent =
     row.review_status === "excluded" ? "恢复此条" : "排除此条";
   $("#record-status").innerHTML = badge(row.review_status);
@@ -592,7 +614,7 @@ function fillForm(row) {
         .join("")
     : "暂无人工修订。";
 }
-async function openReview(row, file) {
+async function openReview(row, file, sourcePage = 1, sourceRow = 0) {
   if (dirty && !confirm("存在尚未保存的修改，确定切换吗？")) return;
   currentFile = file ||
     data.files.find((f) => f.file_id === row.file_id) || {
@@ -611,13 +633,14 @@ async function openReview(row, file) {
     : "查看扫描原件";
   $("#review-source").textContent =
     currentFile.name +
-    (row ? ` · 正在编辑第 ${row.page_number} 页，第 ${row.row_index} 条` : "");
+    (row ? ` · 正在编辑第 ${row.page_number} 页，第 ${row.row_index} 条`
+      : sourceRow ? ` · 第 ${sourcePage} 页，第 ${sourceRow} 条` : "");
   const count = currentFile.page_count || 1;
   $("#source-page").innerHTML = Array.from(
     { length: count },
     (_, i) => `<option value="${i + 1}">第 ${i + 1} / ${count} 页</option>`,
   ).join("");
-  $("#source-page").value = row ? row.page_number : 1;
+  $("#source-page").value = row ? row.page_number : sourcePage;
   imageRotation = 0;
   if (!$("#review-dialog").open) $("#review-dialog").showModal();
   await loadImage();
@@ -631,16 +654,19 @@ function renderPageTools() {
   const rows = data.transactions.filter(
     (r) => r.file_id === currentFile.file_id && r.page_number === number,
   );
+  const mergedCount = data.transactions.reduce((count, row) => count + (row.merged_sources || [])
+    .filter((source) => source.file_id === currentFile.file_id && source.page_number === number).length, 0);
+  const needsReview = (!rows.length && !mergedCount) || rows.some((r) => r.review_status === "pending");
   const warnings = [
     ...new Set([
-      ...(page?.warnings || []),
-      ...rows.flatMap((r) => r.warnings || []),
+      ...(needsReview ? page?.warnings || [] : []),
+      ...rows.flatMap(visibleWarnings),
     ]),
   ]
     .map((w) => warningLabels[w] || w)
     .join("；");
   $("#page-note").textContent = page
-    ? `本页保存 ${rows.filter((r) => r.review_status !== "excluded").length} 条流水。${page.error || warnings || "请逐行对照扫描件。"}`
+    ? `本页保存 ${rows.filter((r) => r.review_status !== "excluded").length} 条流水。${mergedCount ? `另有 ${mergedCount} 条已合并至双源条目。` : ""}${page.error || warnings || (needsReview ? "请逐行对照扫描件。" : "")}`
     : "本页尚未识别。";
   $("#page-raw").textContent =
     page?.raw_response || page?.error || "尚无 AI 输出。";
@@ -654,7 +680,7 @@ function renderPageTools() {
       .join("");
   $("#page-records").value =
     currentRecord?.page_number === number ? currentRecord.transaction_id : "";
-  $("#add-record").disabled = !page || page.status !== "done";
+  $("#add-record").disabled = !page || page.status !== "done" || mergedCount > 0;
 }
 function closeReview() {
   if (dirty && !confirm("存在尚未保存的修改，确定关闭吗？")) return;
@@ -696,7 +722,10 @@ document.addEventListener("click", async (event) => {
     else expandedTransfers.add(key);
     renderTransactions();
   }
+  if (b.dataset.transferReview)
+    await openReview(data.transactions.find((r) => r.transaction_id === b.dataset.transferReview));
   if (b.dataset.objection) openObjectionEditor(b.dataset.objection);
+  if (b.dataset.explanation) openObjectionEditor(b.dataset.explanation, "explanation");
   if (b.dataset.view) switchView(b.dataset.view);
   if (b.dataset.record)
     await openReview(
@@ -706,6 +735,8 @@ document.addEventListener("click", async (event) => {
     await openReview(
       null,
       data.files.find((f) => f.file_id === b.dataset.file),
+      Number(b.dataset.sourcePage || 1),
+      Number(b.dataset.sourceRow || 0),
     );
   if (b.dataset.download) await download(b.dataset.download);
   if (b.dataset.refund) {
@@ -861,6 +892,7 @@ for (const id of [
   "direction-filter",
   "review-filter",
   "refund-filter",
+  "merge-filter",
 ])
   $("#" + id).addEventListener(id === "search" ? "input" : "change", () => {
     listPage = 1;

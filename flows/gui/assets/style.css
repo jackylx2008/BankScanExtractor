@@ -1144,7 +1144,7 @@ pre {
   margin-bottom: 15px;
 }
 #view-transactions table {
-  min-width: 1280px;
+  min-width: 1660px;
   font-size: 14px;
 }
 #view-transactions th {
@@ -1178,9 +1178,36 @@ pre {
 #view-transactions .summary-cell {
   max-width: 210px;
 }
+#view-transactions .location-cell {
+  min-width: 110px;
+  max-width: 180px;
+  overflow-wrap: anywhere;
+}
 #view-transactions .review-cell {
-  min-width: 190px;
-  max-width: 220px;
+  width: 154px;
+  min-width: 154px;
+  max-width: 154px;
+  padding-left: 8px;
+  padding-right: 8px;
+  overflow-wrap: anywhere;
+}
+#view-transactions .review-status-column {
+  width: 154px;
+}
+#view-transactions .review-action-column,
+#view-transactions .review-action-cell {
+  width: 48px;
+}
+#view-transactions .review-action-cell {
+  min-width: 48px;
+  max-width: 48px;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+#view-transactions .review-action-cell .text-button {
+  display: block;
+  padding: 3px 0;
+  white-space: nowrap;
 }
 .review-check {
   display: flex;

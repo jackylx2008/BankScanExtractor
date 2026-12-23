@@ -82,6 +82,8 @@ def test_page_review_sidebar_objection_batch_and_scroll_link(tmp_path):
         row = record(transaction_time=f"2026-01-{i % 20 + 1:02d}")
         row.update(transaction_id=f"row-{i}", file_id=file["file_id"], source_file=file["name"], row_index=i + 1)
         rows.append(row)
+    rows[0]["recognition_warnings"].append("印章遮挡")
+    rows[0]["warnings"].append("印章遮挡")
     other = record()
     other.update(transaction_id="page-two", file_id=file["file_id"], page_number=2, source_file=file["name"])
     ctx.repository.save_page(file["file_id"], 1, rows, status="done")
@@ -116,6 +118,14 @@ def test_page_review_sidebar_objection_batch_and_scroll_link(tmp_path):
             page.once('dialog', lambda dialog: dialog.accept())
             page.locator('#verify-selected').click()
             page.wait_for_function("() => document.querySelector('#notice').textContent.includes('2 条记录')")
+            verified = page.locator('#transactions tr').filter(has=page.locator('[data-record="row-0"]'))
+            assert verified.locator('.row-warnings').count() == 0
+            assert page.locator('.row-warnings li').first.is_visible()
+            verified.locator('[data-record]').click()
+            assert page.locator('#record-warnings').inner_text() == ""
+            assert "印章遮挡" not in page.locator('#page-note').inner_text()
+            assert "印章遮挡" in ctx.repository.of_type("transaction")[0]["warnings"]
+            page.locator('#close-review').click()
             page.locator('#open-page-review').click()
             page.locator('#page-review-image').wait_for(state='visible')
             assert page.locator('#page-review-rows tr').count() == 42

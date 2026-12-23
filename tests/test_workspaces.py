@@ -72,6 +72,16 @@ def test_explicit_pdf_profile_does_not_include_other_files_or_change_legacy_poli
         discover(settings.input_dir, settings.scan["source_files"])
 
 
+def test_profile_can_select_two_pdf_names_in_one_directory(tmp_path):
+    workspace_config(tmp_path)
+    names = ["报告 A.pdf", "报告 B.pdf"]
+    for name in names:
+        pdf(tmp_path / "first" / name)
+    settings = load_settings(tmp_path, {"PDF_FIRST_FILES": json.dumps(names)}, workspace="first")
+    sources, _ = discover(settings.input_dir, settings.scan["source_files"])
+    assert [row["name"] for row in sources] == names
+
+
 @pytest.mark.parametrize("override", [
     {"PDF_WORKSPACES": "first,first"},
     {"PDF_WORKSPACES": "first,../escape"},

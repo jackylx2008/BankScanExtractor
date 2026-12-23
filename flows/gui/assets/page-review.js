@@ -97,10 +97,10 @@ function renderPageReview() {
     ? rows
         .map(
           (row) =>
-            `<tr class="${row.review_status === "excluded" ? "page-row-excluded" : row.is_cancelled_refund ? "cancelled-refund" : ""}" title="${escape(row.counterparty || row.summary)}"><td>${row.row_index}</td><td>${escape(row.transaction_time || "日期待核对")}</td><td class="page-check-money">${row.direction === "outflow" ? escape(formatMoney(row.amount) || "待修正") + moneyMeta(row.amount, row.currency) : "—"}</td><td class="page-check-money">${row.direction === "inflow" ? escape(formatMoney(row.amount) || "待修正") + moneyMeta(row.amount, row.currency) : "—"}</td><td class="page-check-money">${balanceText(row)}${moneyMeta(row.balance, row.currency)}</td><td>${badge(row.review_status)}</td><td><button class="text-button" data-page-edit="${row.transaction_id}">修正</button></td></tr>`,
+            `<tr class="${row.review_status === "excluded" ? "page-row-excluded" : row.is_cancelled_refund ? "cancelled-refund" : ""}" title="${escape(row.counterparty || row.summary)}"><td>${row.row_index}</td><td>${escape(row.transaction_time || "日期待核对")}</td><td class="page-check-money">${row.direction === "outflow" ? escape(formatMoney(row.amount) || "待修正") + moneyMeta(row.amount, row.currency) : "—"}</td><td class="page-check-money">${row.direction === "inflow" ? escape(formatMoney(row.amount) || "待修正") + moneyMeta(row.amount, row.currency) : "—"}</td><td class="page-check-money">${balanceText(row)}${moneyMeta(row.balance, row.currency)}</td><td>${escape(row.transaction_location || "—")}</td><td>${badge(row.review_status)}</td><td><button class="text-button" data-page-edit="${row.transaction_id}">修正</button></td></tr>`,
         )
         .join("")
-    : '<tr><td colspan="7">本页暂无识别条目，请先完成识别。</td></tr>';
+    : '<tr><td colspan="8">本页暂无识别条目，请先完成识别。</td></tr>';
   $("#page-review-totals").innerHTML = pageMoneyTotal(rows);
   $("#verify-page").disabled = pending === 0;
   $("#verify-page").textContent = pending

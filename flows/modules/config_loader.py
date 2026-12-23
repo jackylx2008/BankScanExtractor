@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 import platform
 import re
 from dataclasses import dataclass
@@ -75,6 +76,17 @@ def load_settings(root: Path, environ: dict[str, str] | None = None, *, workspac
             source = resolve_path(root, path)
             source_files = (source.name,) if source.suffix.lower() == ".pdf" else ()
             directory = source.parent if source_files else source
+            if env.get(prefix + "FILES"):
+                try:
+                    names = json.loads(env[prefix + "FILES"])
+                except ValueError as exc:
+                    raise ValueError(f"{prefix}FILES 需为 PDF 文件名的 JSON 数组") from exc
+                if (source_files or not isinstance(names, list) or not names
+                        or any(not isinstance(name, str) or Path(name).suffix.lower() != ".pdf"
+                               or any(c in name for c in '/\\:') for name in names)
+                        or len({name.casefold() for name in names}) != len(names)):
+                    raise ValueError(f"{prefix}FILES 需为目录下不重复的 PDF 文件名")
+                source_files = tuple(names)
             output = (directory / subdir).resolve()
             if output.parent != directory:
                 raise ValueError("资料库输出目录必须位于对应输入目录内")

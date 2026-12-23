@@ -60,6 +60,11 @@ def test_workbench_review_edit_filter_link_export(tmp_path):
             page.locator("#close-review").click()
             page.locator("#review-filter").select_option("verified")
             assert page.locator("#transactions [data-record]").count() == 1
+            page.locator("#transactions [data-record]").click()
+            page.locator("#source-image").wait_for(state="visible")
+            page.wait_for_function("() => document.querySelector('#source-image').naturalWidth > 0")
+            assert "已核对" in page.locator("#record-status").inner_text()
+            page.locator("#close-review").click()
             page.locator('[data-view="links"]').click()
             page.locator('[data-status="confirmed"]').first.click()
             page.wait_for_function("() => document.querySelector('#links').textContent.includes('已确认')")

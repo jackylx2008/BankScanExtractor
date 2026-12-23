@@ -147,6 +147,7 @@
             >勾选核对状态中的条目，可跨页选择</span
           >
           <button id="save-objections" class="button primary" disabled>批量保存</button>
+          <button id="export-objections" class="button" title="导出当前资料库所有已填写质证的有效条目">导出质证 Excel</button>
           <span id="objections-save-status" class="muted" role="status"></span>
         </div>
         <div class="filters">
@@ -179,20 +180,31 @@
             <option value="">显示全额退款</option>
             <option value="hide_full">不显示全额退款</option>
           </select>
+          <select id="merge-filter" aria-label="筛选合并字段差异" hidden>
+            <option value="">全部来源</option>
+            <option value="differences">双源字段有差异</option>
+          </select>
         </div>
         <section class="panel">
           <div class="table-wrap">
             <table>
+              <colgroup>
+                <col span="9" />
+                <col class="review-status-column" />
+                <col class="review-action-column" />
+              </colgroup>
               <thead>
                 <tr>
                   <th>日期 / 银行</th>
-                  <th>本方户名 / 账号</th>
+                  <th>本方户名 / 账号 / 卡号</th>
                   <th>对方户名 / 账号</th>
                   <th>金额</th>
                   <th title="原始流水记载的交易后余额">卡余额</th>
                   <th>摘要</th>
+                  <th>交易场所</th>
                   <th>质证</th>
-                  <th>
+                  <th>说明</th>
+                  <th class="review-cell">
                     <label class="review-check"
                       ><input
                         type="checkbox"
@@ -201,7 +213,7 @@
                       />核对状态</label
                     >
                   </th>
-                  <th></th>
+                  <th class="review-action-cell"></th>
                 </tr>
               </thead>
               <tbody id="transactions"></tbody>
@@ -271,15 +283,15 @@
       </div>
       <div class="objection-editor-layout">
         <section class="objection-writing">
-          <label for="objection-text">质证内容</label>
+          <label id="objection-label" for="objection-text">质证内容</label>
           <textarea id="objection-text" maxlength="10000" placeholder="输入本条流水的质证内容…"></textarea>
-          <small>“输入”暂存到条目；“保存”直接覆盖当前条目的本地质证内容。</small>
+          <small>“输入”暂存到条目；“保存”覆盖当前编辑栏的本地内容，质证与说明分别保存。</small>
         </section>
         <section class="objection-ai-pane" aria-label="本地 AI 交互">
           <h3>本地 AI 助手</h3>
           <div id="objection-chat" role="log" aria-live="polite"></div>
           <label for="objection-ai-message">给本地 AI 的要求</label>
-          <textarea id="objection-ai-message" maxlength="4000" rows="3" placeholder="例如：保留事实和金额，将质证内容整理得更清楚。"></textarea>
+          <textarea id="objection-ai-message" maxlength="4000" rows="3" placeholder="默认以专业律师口吻，结合流水信息撰写法庭质证，100 字以内。可填写补充要求。"></textarea>
           <button id="apply-objection-ai" class="button subtle" disabled>采用 AI 回复到编辑框</button>
         </section>
       </div>
@@ -357,6 +369,10 @@
             </p>
             <div id="edit-fields" class="form-grid"></div>
             <div id="record-warnings" class="warnings"></div>
+            <details id="merged-evidence" hidden>
+              <summary>查看合并来源和字段差异</summary>
+              <div id="merged-source-details"></div>
+            </details>
             <details>
               <summary>查看 AI 原始识别内容</summary>
               <pre id="raw-record"></pre>
@@ -459,6 +475,7 @@
                   <th>支出</th>
                   <th>收入</th>
                   <th>卡余额</th>
+                  <th>交易场所</th>
                   <th>状态</th>
                   <th></th>
                 </tr>

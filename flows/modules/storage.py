@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flows.modules.transactions import FIELDS, NORMALIZATION_VERSION, bank_identity, derive, normalize
+from flows.modules.transactions import BANK_IDENTITY_WARNINGS, FIELDS, NORMALIZATION_VERSION, bank_identity, derive, normalize
 from flows.modules.transfers import find_transfers
 from flows.modules.refunds import annotate, find_refunds
 from logging_config import get_logger
@@ -59,24 +59,55 @@ class Repository:
             # 不静默跳过损坏行，否则下一次保存将永久丢失数据。
             self.rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         with self.lock:
+            self._migrate_detail_fields()
             self._migrate_bank_identity()
             self._export()
 
+    def _migrate_detail_fields(self) -> None:
+        changed = False
+        rows = []
+        defaults = {"transaction_location": "", "explanation": "", "explanation_revision": 0}
+        for row in self.rows:
+            if row["type"] == "transaction" and any(key not in row for key in defaults):
+                values = dict(defaults)
+                raw = row.get("raw_record", {})
+                values["transaction_location"] = str(raw.get("transaction_location") or raw.get("交易场所") or "").strip()
+                row = {**values, **row}
+                changed = True
+            rows.append(row)
+        if changed:
+            self._commit(rows)
+
     def _migrate_bank_identity(self) -> None:
         files = {r["file_id"]: r for r in self.rows if r["type"] == "file"}
+        manually_classified = {r["transaction_id"] for r in self.rows
+                               if r["type"] == "correction" and r.get("before", {}).get("bank_name")
+                               != r.get("after", {}).get("bank_name")}
         changed = []
+        audits = []
         count = 0
         for row in self.rows:
             if (row["type"] == "transaction" and row.get("normalization_version") != NORMALIZATION_VERSION
-                    and row["revision"] == 0 and row["review_status"] == "pending" and not row.get("raw_record", {}).get("manual_entry")
                     and row["file_id"] in files):
-                name, warnings = bank_identity(row["raw_record"].get("bank_name", ""), files[row["file_id"]]["bank_name"])
-                row = derive({**row, "bank_name": name, "normalization_version": NORMALIZATION_VERSION,
-                              "recognition_warnings": list(row.get("recognition_warnings", [])) + warnings})
-                count += 1
+                raw = row.get("raw_record", {})
+                parsed = raw.get("bank_name", "")
+                file_bank = files[row["file_id"]]["bank_name"]
+                name, warnings = bank_identity(parsed, file_bank, row.get("card_number", ""))
+                old_name, _ = bank_identity(parsed, file_bank)
+                can_normalize = row["revision"] == 0 and row["review_status"] == "pending"
+                prefix_override = "bank_name_from_card" in warnings and row["bank_name"] == old_name
+                if (can_normalize or prefix_override) and row["transaction_id"] not in manually_classified and not raw.get("manual_entry"):
+                    if row["bank_name"] != name:
+                        audits.append({"type": "correction", "action": "bank_identity_normalized", "transaction_id": row["transaction_id"],
+                                       "at": now(), "before": {"bank_name": row["bank_name"]}, "after": {"bank_name": name},
+                                       "revision": row["revision"]})
+                    existing_warnings = [w for w in row.get("recognition_warnings", []) if w not in BANK_IDENTITY_WARNINGS]
+                    row = derive({**row, "bank_name": name, "normalization_version": NORMALIZATION_VERSION,
+                                  "recognition_warnings": existing_warnings + warnings})
+                    count += 1
             changed.append(row)
         if count:
-            self._commit(changed + [{"type": "event", "at": now(), "action": "bank_identity_normalized", "count": count}])
+            self._commit(changed + audits + [{"type": "event", "at": now(), "action": "bank_identity_normalized", "count": count}])
 
     def of_type(self, kind: str) -> list[dict]:
         with self.lock:
@@ -175,7 +206,7 @@ class Repository:
             old_rows = [r for r in self.rows if r["type"] == "transaction" and r["file_id"] == file_id and r["page_number"] == number]
             archive = []
             if old_page:
-                protected = any(r["revision"] > 0 or r["review_status"] != "pending" or r.get("objection_revision", 0) > 0 or r.get("raw_record", {}).get("manual_entry") for r in old_rows)
+                protected = any(r["revision"] > 0 or r["review_status"] != "pending" or r.get("objection_revision", 0) > 0 or r.get("explanation_revision", 0) > 0 or r.get("raw_record", {}).get("manual_entry") for r in old_rows)
                 if old_page.get("recognition_version", 0) == metadata.get("recognition_version", 0) or protected:
                     raise ValueError("已完成页不可覆盖，请保留人工核对结果")
                 archive = [{"type": "page_archive", "file_id": file_id, "page_number": number, "at": now(),
@@ -223,33 +254,41 @@ class Repository:
         return self.edit_objections([{"transaction_id": transaction_id, "text": text, "revision": revision}])[0]
 
     def edit_objections(self, records: list[dict]) -> list[dict]:
-        """全部校验后一次覆盖质证内容，财务版本及已确认关联保持有效。"""
+        """全部校验后一次覆盖质证／说明，财务版本及已确认关联保持有效。"""
         if not isinstance(records, list) or not records or len(records) > 1000:
             raise ValueError("请提供 1 到 1000 条质证内容")
         with self.lock:
             indexed = {r["transaction_id"]: r for r in self.rows if r["type"] == "transaction"}
             updates, audits, saved = {}, [], []
+            seen = set()
             for item in records:
                 if not isinstance(item, dict) or not isinstance(item.get("transaction_id"), str):
                     raise ValueError("质证记录格式错误")
                 key, text, revision = item["transaction_id"], item.get("text"), item.get("revision")
+                field = item.get("field", "objection")
+                if field not in ("objection", "explanation"):
+                    raise ValueError("文字字段无效")
+                label = "说明" if field == "explanation" else "质证"
+                version_key = field + "_revision"
+                update_key = (key, field)
                 if not isinstance(text, str) or len(text) > 10000:
-                    raise ValueError("质证内容需为不超过 10000 字的文字")
-                if key in updates:
+                    raise ValueError(f"{label}内容需为不超过 10000 字的文字")
+                if update_key in seen:
                     raise ValueError("质证记录重复")
-                old = indexed.get(key)
+                old = updates.get(key) or indexed.get(key)
                 if old is None:
                     raise KeyError("流水不存在")
-                if type(revision) is not int or old.get("objection_revision", 0) != revision:
-                    raise ValueError("质证已在其他窗口修改，请刷新后重新核对；本批未保存")
+                if type(revision) is not int or old.get(version_key, 0) != revision:
+                    raise ValueError(f"{label}已在其他窗口修改，请刷新后重新核对；本批未保存")
                 stamp = now()
-                updated = {**old, "objection": text, "objection_revision": revision + 1, "objection_updated_at": stamp}
+                updated = {**old, field: text, version_key: revision + 1, field + "_updated_at": stamp}
                 updates[key] = updated
-                fields = (*FIELDS, "review_status", "objection")
-                audits.append({"type": "correction", "action": "objection_edit", "transaction_id": key,
+                seen.add(update_key)
+                fields = (*FIELDS, "review_status", "objection", "explanation")
+                audits.append({"type": "correction", "action": field + "_edit", "transaction_id": key,
                                "at": stamp, "before": {k: old.get(k) for k in fields},
                                "after": {k: updated.get(k) for k in fields}, "revision": revision + 1})
-                saved.append({"transaction_id": key, "text": text, "revision": revision + 1, "updated_at": stamp})
+                saved.append({"transaction_id": key, "field": field, "text": text, "revision": revision + 1, "updated_at": stamp})
             self._commit([updates.get(r["transaction_id"], r) if r["type"] == "transaction" else r for r in self.rows] + audits)
             return saved
 

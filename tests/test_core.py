@@ -101,6 +101,37 @@ def test_mixed_bank_pdf_uses_explicit_page_bank():
     assert "bank_file_mismatch" in row["warnings"]
 
 
+def test_icbc_card_prefix_takes_priority_only_for_the_own_card():
+    row = record(bank_name="北京银行", card_number="622 203 1234567890123")
+    assert row["bank_name"] == json.loads(row["account_key"])[0] == "工商银行"
+    assert "bank_name_from_card" in row["warnings"]
+    assert "bank_file_mismatch" not in row["warnings"]
+    assert row["raw_record"]["bank_name"] == "北京银行"
+    assert record(bank_name="北京银行", counterparty_account="6222031234567890123")["bank_name"] == "北京银行"
+
+
+def test_icbc_prefix_upgrades_verified_row_and_preserves_manual_bank_choice(tmp_path):
+    repo = Repository(tmp_path)
+    original = raw(card_number="6222031234567890123")
+    original["bank_name"] = "北京银行"
+    file = {"file_id": "a" * 64, "name": "sample.pdf", "bank_name": "工商银行"}
+    rows = [normalize(original, file, 1, index, .85) for index in (1, 2)]
+    for row in rows:
+        row.update(bank_name="北京银行", normalization_version=2, recognition_warnings=["bank_file_mismatch"])
+    repo.upsert({"type": "file", **file}, "file_id")
+    repo.save_page(file["file_id"], 1, rows, status="done")
+    repo.verify_selected([{"transaction_id": rows[0]["transaction_id"], "revision": 0}])
+    repo.edit(rows[1]["transaction_id"], {"bank_name": "交通银行"}, 0, verified=True)
+
+    reloaded = Repository(tmp_path)
+    corrected, manual = reloaded.of_type("transaction")
+    assert corrected["bank_name"] == "工商银行" and corrected["review_status"] == "verified"
+    assert corrected["revision"] == 1 and corrected["raw_record"] == original
+    assert corrected["recognition_warnings"] == ["bank_name_from_card"]
+    assert manual["bank_name"] == "交通银行"
+    assert reloaded.of_type("correction")[-1]["action"] == "bank_identity_normalized"
+
+
 def test_bank_normalization_upgrade_preserves_raw(tmp_path):
     repo = Repository(tmp_path)
     row = record(bank_name="北京银行")

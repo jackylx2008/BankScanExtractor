@@ -10,6 +10,7 @@ common.env
 logs/
 log/
 output/
+outputs/
 .pytest_cache/
 .coverage
 build/

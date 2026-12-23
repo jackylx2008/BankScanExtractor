@@ -53,6 +53,10 @@ def test_local_ai_objection_context_and_no_implicit_save(tmp_path, monkeypatch):
     assert reply == "建议核对该笔款项的原始凭证。"
     endpoint, payload = calls[0]
     assert endpoint == "/chat/completions"
+    prompt = payload["messages"][0]["content"]
+    assert "专业律师" in prompt and "法庭质证" in prompt and "不超过100字" in prompt
+    assert "禁止输出“待人工核对后续关联流水或凭证确认。”" in prompt
+    assert "无法确定的内容写明待人工核对" not in prompt
     assert a["account_number"] in payload["messages"][1]["content"]
     assert "原草稿" in payload["messages"][1]["content"]
     assert payload["messages"][-1]["content"] == "整理措辞"
@@ -67,6 +71,7 @@ def test_objection_editor_stage_batch_overwrite_and_local_ai(tmp_path, monkeypat
     from playwright.sync_api import sync_playwright
     ctx = context(tmp_path, 1)
     a, b = pair()
+    a.update(card_number="0000111122223333", transaction_location="批量业务")
     ctx.repository.save_page("a" * 64, 1, [a, b], status="done")
     workflow = ScanWorkflow(ctx)
     calls = []
@@ -93,10 +98,17 @@ def test_objection_editor_stage_batch_overwrite_and_local_ai(tmp_path, monkeypat
                 page.locator('#objection-text').fill(text)
                 page.locator('#stage-objection').click()
             assert not any(r.get("objection") for r in ctx.repository.of_type("transaction"))
-            assert page.locator('#save-objections').inner_text() == '批量保存（2）'
+            assert '卡号：0000111122223333' in page.locator('#transactions tr').first.inner_text()
+            assert page.locator('#transactions .location-cell').first.inner_text() == '批量业务'
+            page.locator('[data-explanation]').first.click()
+            assert page.locator('#objection-title').inner_text() == '编辑说明内容'
+            page.locator('#objection-text').fill('独立说明')
+            page.locator('#stage-objection').click()
+            assert page.locator('#save-objections').inner_text() == '批量保存（3）'
             page.locator('#save-objections').click()
-            page.wait_for_function("() => document.querySelector('#notice').textContent.includes('批量覆盖保存 2 条')")
+            page.wait_for_function("() => document.querySelector('#notice').textContent.includes('批量覆盖保存 3 项')")
             assert [r['objection'] for r in ctx.repository.of_type('transaction')] == ['质证一', '质证二']
+            assert ctx.repository.of_type('transaction')[0]['explanation'] == '独立说明'
             page.locator('[data-objection]').first.click()
             page.locator('#objection-text').fill('新的草稿')
             page.locator('#objection-ai-message').fill('请完善表述')
@@ -126,6 +138,18 @@ def test_objection_editor_stage_batch_overwrite_and_local_ai(tmp_path, monkeypat
             page.locator('#save-objection').click()
             page.wait_for_function("() => !document.querySelector('#objection-dialog').open")
             assert ctx.repository.of_type('transaction')[0]['objection'] == ''
+            page.locator('[data-explanation]').first.click()
+            assert page.locator('#objection-text').input_value() == '独立说明'
+            page.locator('#ask-objection-ai').click()
+            page.wait_for_function("() => !document.querySelector('#apply-objection-ai').disabled")
+            assert '说明文字编辑助手' in calls[-1]['messages'][0]['content']
+            assert "100字以内" in calls[-1]['messages'][-1]['content']
+            assert "法庭质证的说明正文" in calls[-1]['messages'][-1]['content']
+            assert page.locator('#objection-text').input_value() == '独立说明'
+            page.locator('#apply-objection-ai').click()
+            page.locator('#save-objection').click()
+            page.wait_for_function("() => !document.querySelector('#objection-dialog').open")
+            assert ctx.repository.of_type('transaction')[0]['explanation'].startswith('AI 草稿')
             assert not errors
             browser.close()
     finally:

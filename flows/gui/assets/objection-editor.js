@@ -11,7 +11,7 @@ function updateObjectionSaveButton() {
     ? "正在保存…"
     : `批量保存${count ? "（" + count + "）" : ""}`;
   $("#objections-save-status").textContent = count
-    ? `${count} 条质证待保存（包含其他页）`
+    ? `${count} 项质证／说明待保存（包含其他页）`
     : "";
 }
 
@@ -20,31 +20,32 @@ function saveObjections(ids = null) {
   const operation = objectionSaveQueue.then(async () => {
     const entries = [...objectionDrafts].filter(([id]) => !ids || ids.includes(id));
     if (!entries.length) return 0;
-    const records = entries.map(([transaction_id, draft]) => ({
-      transaction_id, text: draft.text, revision: draft.revision,
+    const records = entries.map(([key, draft]) => ({
+      transaction_id: draft.transaction_id || key, field: draft.field || "objection", text: draft.text, revision: draft.revision,
     }));
     objectionSaving = true;
     updateObjectionSaveButton();
-    for (const [id] of entries) objectionStatus(id, "保存中…");
+    for (const [key, draft] of entries) objectionStatus(draft.transaction_id || key, "保存中…", "", draft.field || "objection");
     try {
       const result = await api("/api/objections", {records});
       for (const saved of result.records) {
         const row = data.transactions.find((r) => r.transaction_id === saved.transaction_id);
         if (row) {
-          row.objection = saved.text;
-          row.objection_revision = saved.revision;
-          row.objection_updated_at = saved.updated_at;
+          row[saved.field || "objection"] = saved.text;
+          row[(saved.field || "objection") + "_revision"] = saved.revision;
+          row[(saved.field || "objection") + "_updated_at"] = saved.updated_at;
         }
-        const snapshot = records.find((r) => r.transaction_id === saved.transaction_id);
-        if (objectionEditor?.id === saved.transaction_id &&
+        const snapshot = records.find((r) => r.transaction_id === saved.transaction_id && r.field === (saved.field || "objection"));
+        if (objectionEditor?.id === saved.transaction_id && objectionEditor.field === (saved.field || "objection") &&
             objectionEditor.revision === snapshot.revision &&
             objectionEditor.baseline === saved.text)
           objectionEditor.revision = saved.revision;
-        const draft = objectionDrafts.get(saved.transaction_id);
+        const key = noteKey(saved.transaction_id, saved.field || "objection");
+        const draft = objectionDrafts.get(key);
         if (draft) {
           draft.revision = saved.revision;
           draft.error = "";
-          if (draft.text === saved.text) objectionDrafts.delete(saved.transaction_id);
+          if (draft.text === saved.text) objectionDrafts.delete(key);
         }
       }
       renderTransactions();
@@ -52,7 +53,7 @@ function saveObjections(ids = null) {
     } catch (e) {
       for (const [id, draft] of entries) {
         draft.error = e.message;
-        objectionStatus(id, "保存失败", e.message);
+        objectionStatus(draft.transaction_id || id, "保存失败", e.message, draft.field || "objection");
       }
       throw e;
     } finally {
@@ -64,18 +65,26 @@ function saveObjections(ids = null) {
   return operation;
 }
 
-function openObjectionEditor(id) {
+function openObjectionEditor(id, field = "objection") {
+  if (field === "explanation" && !data.note_fields?.includes(field)) {
+    notice("请重启工作台并刷新页面，启用说明保存功能。", true);
+    return;
+  }
+  const label = field === "explanation" ? "说明" : "质证";
   const row = data.transactions.find((r) => r.transaction_id === id);
   if (!row) return;
-  const draft = objectionDrafts.get(id);
-  const text = draft ? draft.text : row.objection || "";
+  const draft = objectionDrafts.get(noteKey(id, field));
+  const text = draft ? draft.text : row[field] || "";
   objectionEditor = {
-    id, revision: draft ? draft.revision : row.objection_revision || 0,
+    id, field, revision: draft ? draft.revision : row[field + "_revision"] || 0,
     baseline: text, history: [], reply: "", asking: false, saving: false,
   };
   $("#objection-context").textContent =
     `${row.transaction_time || "日期待核对"} · ${row.bank_name} · ${row.account_full_name} · ${row.direction === "outflow" ? "支出" : row.direction === "inflow" ? "收入" : "方向待核对"} ${moneyInline(row.amount)} · 第 ${row.page_number} 页第 ${row.row_index} 条`;
-  $("#objection-context").title = `本方账号：${row.account_number || "—"}；对方：${row.counterparty || "—"}；对方账号：${row.counterparty_account || "—"}`;
+  $("#objection-context").title = `本方账号：${row.account_number || "—"}；卡号：${row.card_number || "—"}；对方：${row.counterparty || "—"}；对方账号：${row.counterparty_account || "—"}`;
+  $("#objection-title").textContent = `编辑${label}内容`;
+  $("#objection-label").textContent = `${label}内容`;
+  $("#objection-text").placeholder = `输入本条流水的${label}内容…`;
   $("#objection-text").value = text;
   $("#objection-text").readOnly = false;
   $("#objection-ai-message").value = "";
@@ -101,14 +110,16 @@ function closeObjectionEditor() {
 }
 function stageObjection() {
   const editor = objectionEditor;
+  const field = editor.field;
+  const key = noteKey(editor.id, field);
   const row = data.transactions.find((r) => r.transaction_id === editor.id);
   if (!row) throw Error("条目已不存在，请刷新");
   const text = $("#objection-text").value;
   if (text.length > 10000) throw Error("质证内容不能超过 10000 字");
-  if (text === (row.objection || "") && editor.revision === (row.objection_revision || 0))
-    objectionDrafts.delete(editor.id);
+  if (text === (row[field] || "") && editor.revision === (row[field + "_revision"] || 0))
+    objectionDrafts.delete(key);
   else
-    objectionDrafts.set(editor.id, {text, revision: editor.revision, error: ""});
+    objectionDrafts.set(key, {text, transaction_id: editor.id, field, revision: editor.revision, error: ""});
   editor.baseline = text;
   renderTransactions();
 }
@@ -131,10 +142,10 @@ $("#save-objection").onclick = async () => {
     for (const id of ["stage-objection", "ask-objection-ai", "save-objection", "close-objection", "apply-objection-ai"])
       $("#" + id).disabled = true;
     $("#objection-message").textContent = "正在保存当前条目…";
-    await saveObjections([editor.id]);
+    await saveObjections([noteKey(editor.id, editor.field)]);
     objectionDialog.close();
     objectionEditor = null;
-    notice("当前条目的质证内容已覆盖保存到本地 JSONL。");
+    notice("当前条目的文字内容已覆盖保存到本地 JSONL。");
   } catch (e) {
     $("#objection-message").textContent = e.message;
   } finally {
@@ -151,9 +162,33 @@ $("#save-objection").onclick = async () => {
 $("#save-objections").onclick = async () => {
   try {
     const count = await saveObjections();
-    notice(`已批量覆盖保存 ${count} 条质证内容到本地 JSONL。`);
+    notice(`已批量覆盖保存 ${count} 项质证／说明内容到本地 JSONL。`);
   } catch (e) {
     notice(e.message + "；未保存的草稿仍保留。", true);
+  }
+};
+
+$("#export-objections").onclick = async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await saveObjections();
+    const response = await fetch("/api/objections.xlsx", {headers: {"X-Workbench-Token": token}});
+    if (!response.ok) {
+      const result = await response.json();
+      throw Error(result.error || "Excel 导出失败");
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "质证条目.xlsx";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice("已导出当前资料库全部已填写质证的有效条目。");
+  } catch (e) {
+    notice(e.message, true);
+  } finally {
+    button.disabled = false;
   }
 };
 
@@ -171,7 +206,9 @@ function appendObjectionChat(role, content) {
 $("#ask-objection-ai").onclick = async () => {
   const editor = objectionEditor;
   if (!editor || editor.asking) return;
-  const message = $("#objection-ai-message").value.trim() || "请保留事实、姓名、账号和金额，将质证草稿整理得清楚、简洁，只回复建议的质证文字。";
+  const label = editor.field === "explanation" ? "说明" : "质证";
+  const message = $("#objection-ai-message").value.trim() ||
+    `请以专业律师的口吻，结合当前流水信息和草稿，撰写用于法庭质证的${label}正文，100字以内（含标点）。不添加未经证实的事实，不写“待人工核对后续关联流水或凭证确认。”及要求后续人工核对的同义套话。`;
   const text = $("#objection-text").value;
   editor.asking = true;
   $("#ask-objection-ai").disabled = true;
@@ -180,7 +217,7 @@ $("#ask-objection-ai").onclick = async () => {
   appendObjectionChat("user", message);
   try {
     const result = await api("/api/objection-ai", {
-      transaction_id: editor.id, text, message, history: editor.history.slice(-10),
+      transaction_id: editor.id, field: editor.field, text, message, history: editor.history.slice(-10),
     });
     if (objectionEditor !== editor || !objectionDialog.open) return;
     editor.history.push({role: "user", content: message}, {role: "assistant", content: result.reply});

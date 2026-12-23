@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from flows.modules.pdf_source import page_count, preview_rotation, render_page
+from flows.modules.objection_excel import objection_excel
 from flows.modules.workspaces import open_workspace, workspace_info
 from flows.workflows.scan import ScanWorkflow
 from logging_config import get_logger
@@ -95,7 +96,7 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                                 "links": repo.links(), "processing": repo.of_type("file"),
                                 "events": repo.of_type("event")[-50:], "corrections": repo.of_type("correction")[-100:],
                                 "export_warning": repo.export_error, "refunds": repo.refunds(),
-                                "workspace": workspace_info(workflow.ctx.settings)}
+                                "workspace": workspace_info(workflow.ctx.settings), "note_fields": ["objection", "explanation"]}
                     data.update(workflow.inventory())
                     self.send(200, data)
                 elif url.path == "/api/page":
@@ -114,6 +115,9 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                         repo._export(strict=True)
                         content = (repo.directory / (name + ".jsonl")).read_bytes()
                     self.send(200, content, "application/x-ndjson; charset=utf-8", name + ".jsonl")
+                elif url.path == "/api/objections.xlsx":
+                    content = objection_excel(repo.of_type("transaction"))
+                    self.send(200, content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "objections.xlsx")
                 else:
                     self.send(404, {"error": "地址不存在"})
             except (ValueError, KeyError) as exc:
@@ -160,7 +164,7 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                     if row is None:
                         raise ValueError("流水不存在")
                     try:
-                        reply = workflow.ai.assist_objection(row, body["text"], body["message"], body.get("history", []))
+                        reply = workflow.ai.assist_objection(row, body["text"], body["message"], body.get("history", []), body.get("field", "objection"))
                     except RuntimeError as exc:
                         self.send(502, {"error": str(exc)})
                         return
