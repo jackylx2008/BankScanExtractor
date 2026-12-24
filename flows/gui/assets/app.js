@@ -1086,6 +1086,12 @@ async function poll() {
   polling = true;
   try {
     const state = await api("/api/status");
+    // The desktop launcher can change the registry while this workbench remains open.
+    if (state.workspace && !$("#workspace-switch").disabled &&
+        JSON.stringify(data.workspace) !== JSON.stringify(state.workspace)) {
+      data.workspace = state.workspace;
+      renderWorkspace();
+    }
     $("#start").disabled = state.running;
     for (const button of document.querySelectorAll("[data-scan-file]")) button.disabled = state.running;
     $("#stop").disabled = !state.running;

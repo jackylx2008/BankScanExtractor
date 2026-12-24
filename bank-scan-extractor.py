@@ -1,7 +1,7 @@
 """银行扫描流水本地工作台。
 
 用途：默认打开桌面启动窗口，通过启动和退出管理本地 HTML 工作台。
-配置文件：common.env 提供通用设置及本地 AI；pdf.env 指定目标目录；config.yaml 提供应用默认值。
+配置文件：common.env 提供通用设置及本地 AI；workspaces.json 保存资料库；pdf.env 兼容旧配置；config.yaml 提供应用默认值。
 可选参数：--no-browser 直接运行后台服务，不显示启动窗口；--port 指定服务端口；--workspace 指定资料库。
 示例：python bank-scan-extractor.py
 输出：多资料库写入各输入目录的“归类后”；旧单目录配置仍写入 output/，运行日志位于 logs/。
@@ -24,11 +24,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-browser", action="store_true", help="直接运行后台服务，不显示桌面启动窗口")
     parser.add_argument("--port", type=int, help="本地端口，0 自动分配")
-    parser.add_argument("--workspace", help="pdf.env 中 PDF_WORKSPACES 声明的资料库标识")
+    parser.add_argument("--workspace", help="资料库标识（由桌面启动器管理）")
     args = parser.parse_args()
     configure_utf8_stdio()
     root = Path(__file__).resolve().parent
-    settings = load_settings(root, workspace=args.workspace) if args.workspace else load_settings(root)
+    if args.no_browser:
+        settings = load_settings(root, workspace=args.workspace) if args.workspace else load_settings(root)
+    else:
+        settings = load_settings(root, workspace=args.workspace, allow_empty=True)
     prefix = "bank_scan_extractor" if args.no_browser else "launcher"
     setup_logger(settings.app["log_level"], entry_name=f"{prefix}_{settings.workspace_id}")
     logger = get_logger(__name__)

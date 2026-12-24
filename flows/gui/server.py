@@ -88,7 +88,9 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                                   "/ledger-export.js", "/exceljs.bare.min.js", "/style.css"):
                     self.send(200, (ASSETS / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8" if url.path.endswith(".js") else "text/css; charset=utf-8")
                 elif url.path == "/api/status":
-                    self.send(200, workflow.status())
+                    status = workflow.status()
+                    status["workspace"] = workspace_info(workflow.ctx.settings)
+                    self.send(200, status)
                 elif url.path == "/api/ai":
                     self.send(200, workflow.ai.status())
                 elif url.path == "/api/data":

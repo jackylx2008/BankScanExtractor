@@ -12,7 +12,7 @@ SCAN_INDEX = "pdf_scan_index.json"
 
 def discover(directory: Path, source_files: list[str] | tuple[str, ...] | None = None) -> tuple[list[dict], list[str]]:
     if not directory.is_dir():
-        raise ValueError("目标 PDF 目录不存在，请检查 pdf.env 的 TARGET_PDF_PATH")
+        raise ValueError("目标 PDF 目录不存在，请在启动器中检查工作空间路径")
     files, ignored = [], []
     if source_files:
         if (not isinstance(source_files, (list, tuple))
@@ -22,7 +22,7 @@ def discover(directory: Path, source_files: list[str] | tuple[str, ...] | None =
             raise ValueError("指定 PDF 必须为当前输入目录中的独立文件名")
         paths = [directory / name for name in source_files]
         if any(not path.is_file() for path in paths):
-            raise ValueError("指定的 PDF 不存在，请检查 pdf.env 中的资料库路径")
+            raise ValueError("指定的 PDF 不存在，请在启动器中检查工作空间文件选择")
     else:
         paths = sorted(directory.iterdir())
     for path in paths:

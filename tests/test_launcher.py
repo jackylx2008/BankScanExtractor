@@ -30,7 +30,7 @@ def test_default_entry_opens_launcher_without_loading_database(tmp_path, monkeyp
     ctx.settings.app["log_level"] = "INFO"
     entry = entry_module()
     calls = []
-    monkeypatch.setattr(entry, "load_settings", lambda _: ctx.settings)
+    monkeypatch.setattr(entry, "load_settings", lambda _, **kwargs: ctx.settings)
     monkeypatch.setattr(entry, "setup_logger", lambda *a, **kw: None)
     monkeypatch.setitem(sys.modules, "flows.gui.launcher", SimpleNamespace(
         run_launcher=lambda settings, port: calls.append((settings, port)) or 0))
@@ -200,3 +200,35 @@ def test_launcher_can_reopen_browser_and_retains_exit_on_browser_failure(tmp_pat
     finally:
         if not ui.destroyed:
             root.destroy()
+
+
+def test_launcher_registry_management_and_dialog(tmp_path, monkeypatch):
+    from flows.gui.launcher import LauncherWindow, WorkspaceDialog
+    from flows.modules.workspace_manager import WorkspaceManager
+    settings = workspace_config(tmp_path)
+    manager = WorkspaceManager(settings)
+    folder = tmp_path / "new"
+    folder.mkdir()
+    pdf = folder / "example.pdf"
+    pdf.touch()
+    root = tk_root()
+    ui = LauncherWindow(root, manager.settings(), manager=manager)
+    try:
+        assert len(ui.selector.get_children()) == 2
+        dialog = WorkspaceDialog(root, manager, None, ui.refresh)
+        dialog.mode.set("files")
+        dialog.update_mode()
+        monkeypatch.setattr("flows.gui.launcher.filedialog.askopenfilenames", lambda **_: (str(pdf),))
+        dialog.pick_files()
+        dialog.name.set("GUI 新库")
+        dialog.default.set(True)
+        dialog.save()
+        assert len(ui.selector.get_children()) == 3
+        key = ui.key()
+        assert manager.settings().workspace_id == key
+        assert manager.settings(key).scan["source_files"] == ["example.pdf"]
+        monkeypatch.setattr("flows.gui.launcher.messagebox.askyesno", lambda *a, **kw: True)
+        ui.remove()
+        assert len(ui.selector.get_children()) == 2 and pdf.exists()
+    finally:
+        root.destroy()

@@ -7,9 +7,9 @@ import time
 from dataclasses import replace
 from urllib.request import Request, ProxyHandler, build_opener
 
-from flows.modules.config_loader import Settings
+from flows.modules.config_loader import Settings, load_settings
 from flows.modules.instance_lock import InstanceAlreadyRunning, InstanceLock, NoRedirect, find_running_instance
-from flows.modules.workspaces import start_workbench
+from flows.modules.workspaces import start_workbench, uses_registry
 
 
 class LauncherControl:
@@ -18,6 +18,8 @@ class LauncherControl:
         self.port = port
 
     def target(self, key: str) -> Settings:
+        if uses_registry(self.settings):
+            return load_settings(self.settings.root, workspace=key)
         if key == self.settings.workspace_id:
             return self.settings
         choice = next((w for w in self.settings.workspaces if w.key == key), None)
@@ -38,8 +40,8 @@ class LauncherControl:
 
     def stop_all(self, progress=None, timeout: float | None = None) -> None:
         """仅关闭当前项目配置且身份验证通过的服务，等待其释放目录锁。"""
-        settings = self.settings
-        choices = settings.workspaces or (settings,)
+        settings = load_settings(self.settings.root, allow_empty=True) if uses_registry(self.settings) else self.settings
+        choices = settings.workspaces or ((settings,) if settings.workspace_id else ())
         pending, failures = [], []
         opener = build_opener(ProxyHandler({}), NoRedirect())
         for choice in choices:

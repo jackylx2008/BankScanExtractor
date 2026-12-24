@@ -2,6 +2,13 @@
 
 本地银行扫描流水识别与人工核对工具。通过本机视觉模型读取 PDF，将结果保存为 JSONL。在浏览器中可对照原页、修正字段、核对转账与退款、编辑质证和说明，并导出 Excel。多个资料库可独立处理，也可用命令行合并到新库。
 
+## 2026-12-24 更新
+
+- 桌面启动器新增工作空间管理：可新建、编辑、移除、设为默认，原生文件窗口支持选择文件夹或指定 PDF。
+- 首次启动自动将旧 `pdf.env` 中的资料库登记到 `workspaces.json`，保留标识、输入及结果目录、文件清单、原默认库和所有业务数据。之后不需要编辑 `pdf.env`。
+- 网页自动刷新资料库列表；正在运行或收尾的资料库不能改变 PDF 来源或移除登记，移除只删除配置，不删除任何 PDF 和流水数据。
+- 支持在桌面建立合并目标、预先填写待复制的 PDF 文件名；既有 `--workspace` 扫描和合并命令仍兼容。工作空间改造不改变流水识别及质证数据结构。
+
 ## 2026-12-23 更新
 
 - [合并与汇总](#合并与汇总)支持两种操作。两份流水有重叠时，可匹配已核对条目并对照双源差异。多库汇总时，优先保留基库的人工处理结果，按 PDF 内容去重。
@@ -35,13 +42,12 @@
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item common.env.example common.env
-Copy-Item pdf.env.example pdf.env
 .venv\Scripts\python.exe bank-scan-extractor.py
 ```
 
 已经有本地环境配置时，保留已有 `common.env` 和 `pdf.env`，不要覆盖。
 
-macOS / Linux 使用 `.venv/bin/python`。直接运行首先显示桌面启动窗口；选择资料库并点击“启动”，程序在 HTTP 服务就绪后打开页面。窗口保留，可再次点击启动重新打开网页。Windows 优先新建 Edge / Chrome 窗口，定位到主显示器工作区并最大化；失败则回退默认浏览器。配置端口被占用时自动分配空闲端口，实际 URL 写入控制台与 `logs/`。桌面窗口使用 Python Tk；没有桌面或 Tk 支持的环境可使用下面的后台模式。
+macOS / Linux 使用 `.venv/bin/python`。直接运行首先显示桌面启动窗口；选择资料库并点击“打开工作空间”，程序在 HTTP 服务就绪后打开页面。窗口保留，可再次点击启动重新打开网页。Windows 优先新建 Edge / Chrome 窗口，定位到主显示器工作区并最大化；失败则回退默认浏览器。配置端口被占用时自动分配空闲端口，实际 URL 写入控制台与 `logs/`。桌面窗口使用 Python Tk；没有桌面或 Tk 支持的环境可使用下面的后台模式。
 
 ```powershell
 # 后台页面服务，不显示桌面启动窗口，也不打开浏览器
@@ -50,11 +56,11 @@ macOS / Linux 使用 `.venv/bin/python`。直接运行首先显示桌面启动�
 .venv\Scripts\python.exe flows/scan.py
 ```
 
-`bank-scan-extractor.py` 是桌面工作台主入口。启动窗口只有“启动”和“退出”两个操作按钮，并可选择资料库。点击启动时若同一资料库已有实例，会验证地址并复用，不重复加载数据库或启动后台；`--no-browser` 模式重复运行仅打印已有地址。不同资料库使用独立实例及进程锁。
+`bank-scan-extractor.py` 是桌面工作台主入口。启动窗口提供工作空间管理列表，以及“新建、编辑、移除、设为默认、刷新列表、打开工作空间、退出”。点击启动时若同一资料库已有实例，会验证地址并复用，不重复加载数据库或启动后台；`--no-browser` 模式重复运行仅打印已有地址。不同资料库使用独立实例及进程锁。
 
 在 VS Code Code Runner 中直接点击运行，按下面的顺序操作：
 
-1. 在桌面启动窗口选择资料库，点击“启动”打开 HTML 操作台。
+1. 在桌面启动窗口选择资料库，点击“打开工作空间”打开 HTML 操作台。
 2. 在网页中识别、核对并保存修改；关闭网页后，后台仍可继续执行，点击“启动”可重新打开网页。
 3. 完成工作后点击桌面窗口的“退出”，或关闭该窗口，等待后台收尾后结束程序。
 
@@ -71,29 +77,16 @@ macOS / Linux 使用 `.venv/bin/python`。直接运行首先显示桌面启动�
 
 无需复制项目。所有资料库共用代码、`common.env` 中的本地 AI 和通用配置，各自使用独立数据库、处理进度、人工核对、质证、说明、退款及转账关联，不跨库匹配。操作台上方的“资料库”下拉框用于切换，切换前自动保存已输入到条目的质证和说明草稿。切换不会停止原资料库的后台任务，离开浏览器也不会停止已启动的资料库服务。
 
-在本地 `pdf.env` 配置，例如：
+### 在桌面启动器管理工作空间
 
-```dotenv
-PDF_WORKSPACES=example_a,example_b
-PDF_DEFAULT_WORKSPACE=example_a
-PDF_OUTPUT_SUBDIR=归类后
-PDF_EXAMPLE_A_NAME=示例资料库 A
-PDF_EXAMPLE_A_PATH=${CLOUDSTATION_ROOT}/sample/statement-a
-PDF_EXAMPLE_B_NAME=示例资料库 B
-PDF_EXAMPLE_B_PATH=${CLOUDSTATION_ROOT}/sample/statement-b/example_工商银行流水.pdf
-```
+1. 点击“新建”，填写工作空间名称，选择 PDF 文件夹或指定一个/多个 PDF（同一目录）。
+2. 检查界面显示的结果保存位置，保存。程序生成唯一资料库标识，可以在选中库后查看该标识，用于命令行扫描及合并。
+3. 选择资料库，点击“打开工作空间”。可编辑名称或文件来源、设为默认、移除登记。编辑不同输入目录不会搬移旧数据；删除登记不会删除任何文件。正在运行或收尾的库必须先关闭服务才能修改来源或移除。
+4. 列表自动保存至项目根目录 `workspaces.json`。首次运行会从 `pdf.env` 导入旧登记，原文件不修改；已存在登记表时以登记表为准，包括空列表。不要手动修改登记表。CloudStation 下路径以 `${CLOUDSTATION_ROOT}` 表示；项目内其他路径以相对路径表示，其余绝对路径换平台可能需要重新选择。
 
-资料库标识以小写英文字母开头，可包含小写字母、数字和下划线，最长 32 个字符。对应变量名将标识转为大写。可按需要选择输入方式。
+源文件夹不存在或指定 PDF 缺失时，工作台不会启动；在启动器重新选择即可。若要建立合并目标，可勾选“合并目标：允许尚未复制的 PDF”，填写完整的预期文件名。点击刷新列表可读取其他启动器的变更；网页在轮询时同步列表。
 
-| 配置 | 读取范围 |
-| --- | --- |
-| `PATH` 指向目录，省略 `FILES` | 检索目录当前层的全部 PDF，不限制文件名 |
-| `PATH` 指向目录，设置 `FILES` | 只读取列出的 PDF |
-| `PATH` 指向单个 PDF | 只读取该文件，不能再设置 `FILES` |
-
-例如 `PDF_EXAMPLE_A_FILES=["示例甲.pdf","示例乙.pdf"]`。清单必须是非空 JSON 数组，只写文件名，不含路径，忽略大小写后不能重复。
-
-默认保存位置如下，`归类后` 名称可用 `PDF_OUTPUT_SUBDIR` 修改为单层子目录名：
+新建工作空间默认保存到输入目录下的“归类后”（迁移旧配置时保留原 `PDF_OUTPUT_SUBDIR` 和实际输出位置）：
 
 ```text
 sample/
@@ -122,9 +115,9 @@ sample/
 .venv\Scripts\python.exe flows/scan.py --workspace example_b
 ```
 
-省略 `--workspace` 时使用 `PDF_DEFAULT_WORKSPACE`，未设置默认值时采用列表第一项。新增资料库不会自动识别，在对应工作台点击启动识别。配置修改后需重启相关工作台并刷新页面。
+省略 `--workspace` 时使用默认工作空间。新增资料库不会自动识别，在对应工作台点击启动识别。未建立登记表时仍可在无界面模式读取旧 `pdf.env`（包括 `TARGET_PDF_PATH` 和 `OUTPUT_DIR`）。显式设置进程环境变量 `PDF_WORKSPACES` 或 `TARGET_PDF_PATH` 会保留旧版 CLI 配置覆盖；桌面管理模式请取消这些外部覆盖。
 
-已有旧数据库时，先保存草稿、退出服务并备份，再将旧输出目录的全部 JSONL 复制到对应输入目录的“归类后”，校验完成后再启用多资料库配置。不要只复制 `transactions.jsonl`；人工核对、质证及关联决定以 `state.jsonl` 为准。原 `output/` 可保留作迁移前备份，后续以新位置为准，不会双向同步。未配置 `PDF_WORKSPACES` 时继续兼容旧的 `TARGET_PDF_PATH` 和 `OUTPUT_DIR`。
+首次迁移保留旧输出目录及已有 JSONL，不会搬移、改写或重新识别数据。若要人工迁移真实数据，务必先停止服务并备份完整资料库，不能只复制 `transactions.jsonl`；人工核对、质证及关联决定以 `state.jsonl` 为准。
 
 ## 合并与汇总
 
@@ -133,17 +126,9 @@ sample/
 | 两份不同 PDF 包含同一批交易 | `--primary` 和 `--secondary` | 匹配已核对的流水，保留两份原页和差异 |
 | 把其他资料库的 PDF 补入已有质证的库 | `--base` 和 `--include` | 将结果写入新库，按 PDF 内容去重，不再逐笔合并 |
 
-先完成来源 PDF 的识别，保存草稿并退出相关工作台。两种操作都要在 `pdf.env` 中为目标库配置独立目录和完整的 `FILES` 清单。目标库不能已有 `state.jsonl`。建议先加 `--dry-run` 预览统计，预览不会复制 PDF 或写入流水。正式运行会复制原件并生成新库，后续修改不会同步回来源库。
+先完成来源 PDF 的识别，保存草稿并退出相关工作台。两种操作都要在启动器中新建独立目标目录，选择“指定一个或多个 PDF”，填写完整 PDF 文件名（每行一个），并勾选“合并目标：允许尚未复制的 PDF”。目标库不能已有 `state.jsonl`。建议先加 `--dry-run` 预览统计，预览不会复制 PDF 或写入流水。正式运行会复制原件并生成新库，后续修改不会同步回来源库。
 
-以下示例假设 `first`、`second`、`other` 三个来源库已经配置好，前两个库分别有示例甲和示例乙，第三个库有示例丙。请将所需的目标标识追加到已有的 `PDF_WORKSPACES`，保留原库的路径和默认设置。
-
-```dotenv
-PDF_WORKSPACES=first,second,other,review,all_review
-PDF_REVIEW_PATH=${CLOUDSTATION_ROOT}/sample/review
-PDF_REVIEW_FILES=["示例甲.pdf","示例乙.pdf"]
-PDF_ALL_REVIEW_PATH=${CLOUDSTATION_ROOT}/sample/all-review
-PDF_ALL_REVIEW_FILES=["示例甲.pdf","示例乙.pdf","示例丙.pdf"]
-```
+以下命令示例中的 `first`、`second`、`other`、`review`、`all_review` 均为资料库标识。实际使用时需替换为启动器中显示的对应标识（旧资料库迁移后保持原标识，新库自动生成）。例如目标 `review` 填写两份来源 PDF 的文件名，`all_review` 填写全部来源 PDF 文件名。
 
 ### 合并两份流水供质证
 
@@ -172,12 +157,13 @@ PDF_ALL_REVIEW_FILES=["示例甲.pdf","示例乙.pdf","示例丙.pdf"]
 
 `--include` 可重复指定。程序保留基库的双源记录、核对状态、质证、说明、版本、历史和关联决定，再按指定顺序补入新 PDF 及其已有记录。相同内容以先读到的库为准，后续同一 PDF 上的意见不会合并。不同内容的 PDF 如果同名，程序会停止并提示检查来源。
 
-核对文件数 `files`、有效条目数 `active`、质证数 `objections` 和说明数 `explanations`。后两项统计所有记录中有相应文字的条目，可能包含已排除的流水。确认结果后，可把 `PDF_DEFAULT_WORKSPACE` 改为 `all_review`。
+核对文件数 `files`、有效条目数 `active`、质证数 `objections` 和说明数 `explanations`。后两项统计所有记录中有相应文字的条目，可能包含已排除的流水。确认结果后，可在启动器将统一质证资料库设为默认。
 
 ## 输入与配置
 
 - `common.env`：通用配置、CloudStation 平台根目录、本地 AI 的地址、模型、视觉投影、启动路径、超时与日志位置。
-- `pdf.env`：通过 `PDF_WORKSPACES` 与 `PDF_<标识>_PATH` 配置独立资料库；兼容 `TARGET_PDF_PATH` 指定单个输入目录。
+- `workspaces.json`：桌面启动器自动管理的资料库登记（不入 Git）。
+- `pdf.env`：旧版配置，仅作首次迁移及旧版 CLI 兼容。
 - `config.yaml`：页面端口、输出目录、识别分辨率、最大输出长度、重试次数、转账日期窗口与退款候选窗口（`refund_window_days` 默认 31 天）。
 - 优先级：进程环境变量高于本地 env 文件；YAML 提供默认值，支持 `${VAR:-default}`。相对路径相对于项目根目录。
 - `CLOUDSTATION_ROOT` 优先于 `CLOUDSTATION_ROOT_WINDOWS`、`CLOUDSTATION_ROOT_MACOS`、`CLOUDSTATION_ROOT_LINUX`，自动选择当前平台并展开 `~`。
@@ -297,7 +283,7 @@ AI 的完整性和输出结构会校验；声明行数与条目数不一致时�
 
 ### 升级与备份
 
-1. 在每个已打开的页面保存质证、说明及字段修改。退出桌面启动器，等待后台结束，备份各库完整的“归类后”目录或旧版输出目录。保留原 PDF、`common.env` 和 `pdf.env`。
+1. 在每个已打开的页面保存质证、说明及字段修改。退出桌面启动器，等待后台结束，备份各库完整的“归类后”目录或旧版输出目录。保留原 PDF、`common.env`、`pdf.env` 和 `workspaces.json`。
 2. 更新代码后启动工作台并刷新浏览器。首次打开旧库时，程序补齐缺少的交易场所、说明及版本字段，并应用新版银行归类规则。**即使没有启动识别，也可能更新旧库。**
 3. 对照 `corrections.jsonl` 中的 `bank_identity_normalized` 记录检查银行名称变化。本方卡号以 `622203` 开头且银行名称仍与旧规则一致时，已核对条目也可能改归工商银行。人工补录或有手动改行名记录的条目跳过该归类。
 4. 如需更新旧版识别结果，再启动识别。识别版本 3 会归档并重新识别未受保护的旧页。已核对、排除、补录、修订或曾保存过质证和说明任一栏的页面保留原结果，即使文字后来已清空。
@@ -319,16 +305,19 @@ $env:RUN_BROWSER_TESTS='1'
 
 自动化测试使用临时目录、合成 PDF 与模拟 AI，不调用真实模型、不修改真实业务数据。浏览器测试默认跳过，设置 `RUN_BROWSER_TESTS=1` 后验证原页、编辑、筛选、关联及移动布局。
 
-多资料库与启动器测试覆盖独立数据目录、单文件输入、服务启动与复用、切库前保存草稿，以及退出等待数据目录锁释放。Tk 界面测试在可用桌面环境运行；无桌面环境会跳过相应界面测试。
+多资料库与启动器测试覆盖独立数据目录、单文件输入、服务启动与复用、切库前保存草稿，以及退出等待数据目录锁释放。`tests/test_workspace_manager.py` 额外验证旧配置迁移、默认库设置、配置原子保存后的读取、移除不删除数据、后台目录锁保护及网页列表更新。Tk 界面测试在可用桌面环境运行；无桌面环境会跳过相应界面测试。
+
+2026-12-24 工作空间改造的 Windows 回归测试（开启浏览器测试）共 109 项，107 项通过；两项旧 PDF 文件名筛选断言失败，在改造前的提交上也可复现。本次保留现有 PDF 发现规则，未更改该业务行为；macOS 实机界面尚未验证。
 
 部分金额与转账展示测试还使用 Node.js；未安装时跳过该项，工作台运行本身不依赖 Node.js。安装后可补充运行 `node --check flows/gui/assets/app.js`，以及同目录的 `money-display.js`、`page-review.js`、`objection-editor.js`、`ledger-export.js` 语法检查。
 
 ## Git 同步
 
-按项目要求，`docs/` 中的详细更新记录仅在本地保留，README 随代码同步。`common.env`、`pdf.env`、所有 PDF、JSONL、`归类后/`、实例登记、`output/`、`outputs/`、`logs/`、`tmp/` 和虚拟环境也不入库。仅提交脱敏的 `.example` 配置。请在本地备份处理结果和修订记录，避免提交含真实流水的 Excel 文件。
+按项目要求，`docs/` 中的详细更新记录仅在本地保留，README 随代码同步。`common.env`、`pdf.env`、`workspaces.json`、所有 PDF、JSONL、`归类后/`、实例登记、`output/`、`outputs/`、`logs/`、`tmp/` 和虚拟环境也不入库。仅提交脱敏的 `.example` 配置。请在本地备份处理结果和修订记录，避免提交含真实流水的 Excel 文件。
 
 ```powershell
 git status -sb
 git diff --check
-git push origin main
+# 推送当前分支，不自动合并到 main
+git push -u origin HEAD
 ```
