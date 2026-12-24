@@ -9,6 +9,7 @@
     <script defer src="/money-display.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/objection-editor.js"></script>
+    <script defer src="/ledger-export.js"></script>
     <script defer src="/page-review.js"></script>
   </head>
   <body>
@@ -72,8 +73,8 @@
       <section id="view-overview" class="view">
         <div class="metrics">
           <article>
-            <span>符合规则的文件</span><strong id="file-count">—</strong
-            ><small id="input-policy">仅处理指定命名的银行 PDF</small>
+            <span>检索到的 PDF</span><strong id="file-count">—</strong
+            ><small id="input-policy">当前目录下的全部 PDF</small>
           </article>
           <article>
             <span>已保存流水</span><strong id="row-count">0</strong
@@ -111,10 +112,10 @@
         <section class="panel">
           <div class="panel-heading">
             <div>
-              <h2>待处理文件</h2>
-              <p>仅扫描目标目录这一层，子目录不会读取。</p>
+              <h2>PDF 文件清单</h2>
+              <p>仅检索当前目录，跳过“归类后”等子目录。可单独识别一份 PDF。</p>
             </div>
-            <span class="muted">按内容 SHA-256 跳过重复文件</span>
+            <span class="muted">按 SHA-256 跳过重复和已审核文件</span>
           </div>
           <div class="table-wrap">
             <table>
@@ -147,7 +148,7 @@
             >勾选核对状态中的条目，可跨页选择</span
           >
           <button id="save-objections" class="button primary" disabled>批量保存</button>
-          <button id="export-objections" class="button" title="导出当前资料库所有已填写质证的有效条目">导出质证 Excel</button>
+          <button id="export-objections" class="button" type="button" aria-haspopup="dialog" aria-controls="export-dialog">导出</button>
           <span id="objections-save-status" class="muted" role="status"></span>
         </div>
         <div class="filters">
@@ -176,6 +177,29 @@
             <option value="verified">已核对</option>
             <option value="excluded">已排除</option>
           </select>
+          <details id="amount-filter" class="bank-filter">
+            <summary id="amount-label" aria-label="筛选单笔金额">全部金额</summary>
+            <div class="bank-filter-menu">
+              <label>单笔金额
+                <select id="amount-mode">
+                  <option value="">全部金额</option>
+                  <option value="gt">大于</option>
+                  <option value="ge">大于等于</option>
+                  <option value="lt">小于</option>
+                  <option value="le">小于等于</option>
+                  <option value="range">范围（含两端）</option>
+                </select>
+              </label>
+              <label hidden><span id="amount-caption">比较金额</span>
+                <input id="amount-min" inputmode="decimal" placeholder="例如 100.00" />
+              </label>
+              <label hidden>最高金额（含）
+                <input id="amount-max" inputmode="decimal" placeholder="例如 500.00" />
+              </label>
+              <small id="amount-error" role="alert"></small>
+              <button type="button" class="text-button" id="clear-amount">清除金额条件</button>
+            </div>
+          </details>
           <select id="refund-filter" aria-label="全额退款显示方式">
             <option value="">显示全额退款</option>
             <option value="hide_full">不显示全额退款</option>
@@ -276,6 +300,34 @@
         <span>扫描件识别结果需要人工核对 · 数据仅保存在本机</span>
       </footer>
     </main>
+    <dialog id="export-dialog" aria-labelledby="export-title">
+      <form id="export-form">
+        <header>
+          <h2 id="export-title">导出流水</h2>
+          <button type="button" id="export-close" class="text-button" aria-label="关闭导出窗口">×</button>
+        </header>
+        <fieldset>
+          <legend>导出内容</legend>
+          <div class="export-formats">
+            <label><input type="radio" name="format" value="ledger" checked />流水 Excel</label>
+            <label><input type="radio" name="format" value="objections" />质证 Excel</label>
+            <label><input type="radio" name="format" value="jsonl" />流水 JSONL</label>
+          </div>
+          <p id="export-description"></p>
+        </fieldset>
+        <fieldset class="export-scopes">
+          <legend>导出范围</legend>
+          <label><input name="scope" type="radio" value="all" checked />全部有效流水<span id="count-all"></span></label>
+          <label><input name="scope" type="radio" value="filtered" />当前筛选结果<span id="count-filtered"></span></label>
+          <label><input name="scope" type="radio" value="selected" />已勾选流水<span id="count-selected"></span></label>
+        </fieldset>
+        <p id="export-message" role="status"></p>
+        <footer>
+          <button type="button" class="button" id="export-cancel">取消</button>
+          <button type="submit" class="button primary" id="export-confirm">确认导出</button>
+        </footer>
+      </form>
+    </dialog>
     <dialog id="objection-dialog" aria-labelledby="objection-title">
       <div class="review-header">
         <div><h2 id="objection-title">编辑质证内容</h2><small id="objection-context"></small></div>

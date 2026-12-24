@@ -6,8 +6,8 @@ import threading
 
 from flows.context import AppContext
 from flows.modules.local_ai import Cancelled, LocalAI, RECOGNITION_VERSION, parse_response
-from flows.modules.pdf_source import discover, page_count, render_page
-from flows.modules.storage import now
+from flows.modules.pdf_source import SCAN_INDEX, discover, page_count, render_page
+from flows.modules.storage import atomic_json, now
 from flows.modules.transactions import normalize
 from logging_config import get_logger
 
@@ -33,9 +33,27 @@ class ScanWorkflow:
         with self.lock:
             self.state.update(kwargs)
 
+    def _directory(self) -> tuple[list[dict], list[str], dict, set[str]]:
+        settings = self.ctx.settings
+        files, ignored = discover(settings.input_dir, settings.scan.get("source_files"))
+        known, reviewed = self._sync_index(files)
+        return files, ignored, known, reviewed
+
+    def _sync_index(self, files: list[dict]) -> tuple[dict, set[str]]:
+        with self.repo.lock:
+            known = {r["file_id"]: r for r in self.repo.of_type("file")}
+            reviewed = self.repo.reviewed_file_ids()
+            entries = []
+            for file in files:
+                key = file["file_id"]
+                entries.append({"name": file["name"], "sha256": key,
+                                "scanned": key in reviewed or known.get(key, {}).get("status") == "done",
+                                "human_reviewed": key in reviewed})
+            atomic_json(self.ctx.settings.input_dir / SCAN_INDEX, {"files": entries})
+        return known, reviewed
+
     def inventory(self) -> dict:
-        files, ignored = discover(self.ctx.settings.input_dir, self.ctx.settings.scan.get("source_files"))
-        known = {r["file_id"]: r for r in self.repo.of_type("file")}
+        files, ignored, known, reviewed = self._directory()
         warning_pages = {(p["file_id"], p["page_number"]) for p in self.repo.of_type("page") if p.get("warnings")}
         warning_pages.update((r["file_id"], r["page_number"]) for r in self.repo.of_type("transaction") if r.get("warnings"))
         seen = set()
@@ -44,14 +62,16 @@ class ScanWorkflow:
             duplicate = file["file_id"] in seen
             seen.add(file["file_id"])
             old = known.get(file["file_id"], {})
+            checked = file["file_id"] in reviewed
             try:
                 count = old.get("page_count") or page_count(file["path"])
                 error = old.get("error", "")
             except Exception:
                 count, error = 0, "PDF 无法打开或已加密"
             items.append({k: v for k, v in file.items() if k != "path"} | {
-                "status": "duplicate" if duplicate else old.get("status", "new"),
-                "page_count": count, "done_pages": old.get("done_pages", 0), "error": error,
+                "status": "duplicate" if duplicate else "done" if checked else old.get("status", "new"),
+                "human_reviewed": checked, "scanned": checked or old.get("status") == "done",
+                "page_count": count, "done_pages": count if checked else old.get("done_pages", 0), "error": error,
                 "warning_pages": sum(key[0] == file["file_id"] for key in warning_pages)})
         return {"files": items, "ignored": ignored}
 
@@ -64,14 +84,16 @@ class ScanWorkflow:
             raise KeyError("原 PDF 已移动或内容已改变")
         return file["path"]
 
-    def start(self) -> None:
+    def start(self, file_id: str | None = None) -> None:
+        if file_id is not None and (not isinstance(file_id, str) or len(file_id) != 64):
+            raise ValueError("无效的 PDF 标识")
         with self.lock:
             if self.state["running"]:
                 raise ValueError("识别任务正在运行")
             self.cancel.clear()
             self.state.update(running=True, phase="preparing", message="正在扫描目标目录", errors=0,
                               completed=0, total=0, skipped=0, current_file="", current_page=0)
-            self.thread = threading.Thread(target=self.run, name="pdf-scan", daemon=True)
+            self.thread = threading.Thread(target=self.run, args=(file_id,), name="pdf-scan", daemon=True)
             self.thread.start()
 
     def stop(self) -> None:
@@ -79,16 +101,20 @@ class ScanWorkflow:
         if self.status()["running"]:
             self.update(message="正在停止；当前 AI 请求返回后停止，已完成页已保存")
 
-    def run(self) -> None:
+    def run(self, file_id: str | None = None) -> None:
         try:
-            files, ignored = discover(self.ctx.settings.input_dir, self.ctx.settings.scan.get("source_files"))
+            directory_files, ignored, known, reviewed = self._directory()
+            files = directory_files
+            if file_id is not None:
+                files = [f for f in files if f["file_id"] == file_id]
+                if not files:
+                    raise ValueError("所选 PDF 已移动或内容已改变，请刷新文件列表")
             self.repo.event(action="scan_started", selected=len(files), ignored=ignored)
-            known = {r["file_id"]: r for r in self.repo.of_type("file")}
             seen, pending = set(), []
             skipped = 0
             for file in files:
                 old = known.get(file["file_id"], {})
-                if (file["file_id"] in seen or old.get("merged_source")
+                if (file["file_id"] in seen or file["file_id"] in reviewed or old.get("merged_source")
                         or (old.get("status") == "done" and old.get("recognition_version") == RECOGNITION_VERSION)):
                     skipped += 1
                     self.repo.event(action="duplicate_skipped", file_id=file["file_id"], name=file["name"])
@@ -176,6 +202,7 @@ class ScanWorkflow:
                     self.repo.upsert(record, "file_id")
                 record.update(status="done" if record["done_pages"] == file["page_count"] else "partial", at=now())
                 self.repo.upsert(record, "file_id")
+                self._sync_index(directory_files)
             errors = self.status()["errors"]
             self.update(phase="partial" if errors else "done", message="本次识别结束；失败页可点击重试" if errors else "识别完成，结果已保存，可开始核对")
             self.repo.event(action="scan_finished", errors=errors, completed=self.status()["completed"], skipped=skipped)
@@ -196,8 +223,9 @@ class ScanWorkflow:
                     if record["status"] == "processing":
                         record.update(status="partial", at=now())
                         self.repo.upsert(record, "file_id")
-            except OSError:
-                logger.error("无法更新文件处理状态；已保存页面将在下次启动时恢复")
+                self._directory()
+            except (OSError, ValueError):
+                logger.error("无法更新文件处理状态或 PDF 清单；已保存页面将在下次启动时恢复")
             finally:
                 self.update(running=False)
 

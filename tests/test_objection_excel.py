@@ -125,8 +125,15 @@ def test_export_button_saves_staged_notes_and_downloads_all_not_filtered_rows(tm
             page.locator("#objection-text").fill("刚暂存的质证")
             page.locator("#stage-objection").click()
             page.locator("#search").fill("当前筛选无记录")
+            page.locator("#export-objections").click()
+            assert page.locator("#export-dialog").is_visible()
+            assert page.locator("#export").is_hidden()
+            page.locator(".export-formats label").filter(has_text="质证 Excel").click()
+            page.check('input[name="scope"][value="all"]')
+            assert page.inner_text("#count-all") == "2 笔"
+            assert page.inner_text("#count-filtered") == "0 笔"
             with page.expect_download() as download:
-                page.locator("#export-objections").click()
+                page.click("#export-confirm")
             assert download.value.suggested_filename == "质证条目.xlsx"
             path = tmp_path / "download.xlsx"
             download.value.save_as(path)

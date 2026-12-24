@@ -168,30 +168,6 @@ $("#save-objections").onclick = async () => {
   }
 };
 
-$("#export-objections").onclick = async (event) => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  try {
-    await saveObjections();
-    const response = await fetch("/api/objections.xlsx", {headers: {"X-Workbench-Token": token}});
-    if (!response.ok) {
-      const result = await response.json();
-      throw Error(result.error || "Excel 导出失败");
-    }
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "质证条目.xlsx";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notice("已导出当前资料库全部已填写质证的有效条目。");
-  } catch (e) {
-    notice(e.message, true);
-  } finally {
-    button.disabled = false;
-  }
-};
-
 function appendObjectionChat(role, content) {
   const item = document.createElement("div");
   item.className = "objection-chat-message";

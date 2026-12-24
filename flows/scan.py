@@ -1,6 +1,6 @@
 """银行流水批量识别工具。
 
-用途：不打开工作台，按命名规则识别目标目录中的银行扫描 PDF，失败页可重跑。
+用途：不打开工作台，识别目标目录当前层或配置清单中的 PDF，失败页可重跑。
 配置文件：固定读取根目录 common.env、pdf.env、config.yaml。
 可选参数：--workspace 指定 pdf.env 中的资料库标识，省略时采用默认资料库。
 示例：python flows/scan.py --workspace example

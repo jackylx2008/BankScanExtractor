@@ -23,11 +23,20 @@ def now() -> str:
 
 
 def atomic_jsonl(path: Path, rows: list[dict]) -> None:
+    _atomic_write(path, (json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in rows))
+
+
+def atomic_json(path: Path, data: dict) -> None:
+    text = json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    if not path.exists() or path.read_bytes() != text.encode("utf-8"):
+        _atomic_write(path, [text])
+
+
+def _atomic_write(path: Path, lines) -> None:
     temp = path.with_suffix(path.suffix + ".tmp")
     try:
         with temp.open("w", encoding="utf-8", newline="\n") as stream:
-            for row in rows:
-                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+            stream.writelines(lines)
             stream.flush()
             os.fsync(stream.fileno())
         if path.exists() and path.read_bytes() == temp.read_bytes():
@@ -113,6 +122,18 @@ class Repository:
         with self.lock:
             return copy.deepcopy([row for row in self.rows if row["type"] == kind])
 
+    def reviewed_file_ids(self) -> set[str]:
+        """整份核对的历史文件，或已识别且所有流水均已核对、排除的文件。"""
+        with self.lock:
+            confirmed = {r["file_id"] for r in self.rows if r["type"] == "file_review" and r["human_reviewed"]}
+            done = {r["file_id"] for r in self.rows if r["type"] == "file" and r["status"] == "done"}
+            reviewed, pending = set(), set()
+            for row in self.rows:
+                if row["type"] == "transaction":
+                    target = reviewed if row["review_status"] in ("verified", "excluded") else pending
+                    target.add(row["file_id"])
+            return confirmed | ((done & reviewed) - pending)
+
     def _commit(self, rows: list[dict]) -> None:
         atomic_jsonl(self.directory / "state.jsonl", rows)
         self.rows = rows
@@ -143,6 +164,14 @@ class Repository:
     def refunds(self) -> dict:
         with self.lock:
             return find_refunds(self.of_type("transaction"), self.of_type("refund_decision"), self.refund_days)
+
+    def export_rows(self, ids: list[str]) -> list[dict]:
+        """按所选顺序读取有效流水，沿用全库退款关系，不写回归类文件。"""
+        with self.lock:
+            eligible = {r["transaction_id"]: r for r in self.of_type("transaction") if r["review_status"] != "excluded"}
+            if any(key not in eligible for key in ids):
+                raise ValueError("流水已变化，请刷新页面后重新选择")
+            return annotate([eligible[key] for key in ids], self.refunds())
 
     def reviewed_transactions(self) -> list[dict]:
         with self.lock:

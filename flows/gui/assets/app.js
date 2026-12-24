@@ -34,6 +34,8 @@ const objectionDrafts = new Map();
 const selectedRecords = new Map();
 const selectedBanks = new Set();
 let bankOptionsKey = null;
+const ledgerPageSize = 30;
+let filteredRows = [];
 let displayedRows = [];
 const shortWarningLabels = {
   bank_file_mismatch: "页内银行与文件名不同",
@@ -166,18 +168,25 @@ function render() {
     (l) => !["rejected", "superseded"].includes(l.status),
   ).length;
   $("#files").innerHTML = data.files.length
-    ? data.files
-        .map(
-          (f) =>
-            `<tr><td class="file-name"><span class="file-icon">PDF</span>${escape(f.name)}<small>${(f.size / 1024 / 1024).toFixed(2)} MB${f.error ? " · " + escape(f.error) : ""}</small></td><td>${escape(f.bank_name)}</td><td>${f.done_pages || 0} / ${f.page_count || "—"}</td><td>${badge(f.status)}${f.warning_pages ? `<small>${f.warning_pages} 页有识别提示</small>` : ""}</td><td><button class="text-button" data-file="${f.file_id}">查看原页 ↗</button></td></tr>`,
-        )
-        .join("")
-    : `<tr><td colspan="5">${empty("没有符合命名规则的文件", "请检查 pdf.env 目标目录及文件名。")}</td></tr>`;
+    ? data.files.map((f) => {
+        const scan = f.scanned || f.status === "duplicate" ? "" :
+          `<button class="text-button" data-scan-file="${f.file_id}" ${$("#start").disabled ? "disabled" : ""}>${f.done_pages ? "继续识别" : "单独识别"}</button>`;
+        const review = f.human_reviewed ? '<small class="inflow">已人工审核</small>' :
+          f.scanned ? "<small>待人工审核</small>" : "";
+        return `<tr>
+          <td class="file-name"><span class="file-icon">PDF</span>${escape(f.name)}<small>${(f.size / 1024 / 1024).toFixed(2)} MB${f.error ? " · " + escape(f.error) : ""}</small></td>
+          <td>${escape(f.bank_name || "—")}</td>
+          <td>${f.done_pages || 0} / ${f.page_count || "—"}</td>
+          <td>${badge(f.status)}${review}${f.warning_pages ? `<small>${f.warning_pages} 页有识别提示</small>` : ""}</td>
+          <td><div class="actions">${scan}<button class="text-button" data-file="${f.file_id}">查看原页 ↗</button></div></td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="5">${empty("未找到 PDF", "请检查输入目录或指定的 PDF 清单。")}</td></tr>`;
   $("#ignored").textContent = data.ignored.length
-    ? `已忽略 ${data.ignored.length} 个不符合命名规则的 PDF：${data.ignored.join("、")}`
+    ? `已跳过 ${data.ignored.length} 个指向目录外的文件：${data.ignored.join("、")}`
     : data.workspace?.source_files?.length
       ? `指定 PDF：${data.workspace.source_files.join("、")}；不扫描同目录其他文件。`
-      : "文件名格式：202x-xx-xx_被告发来银行流水_xx银行.pdf";
+      : "在输入目录添加 PDF 后点击刷新。扫描与审核状态保存在该目录的 pdf_scan_index.json。";
   renderBankFilter();
   renderTransactions();
   renderLinks();
@@ -201,7 +210,7 @@ function renderWorkspace() {
   $("#workspace-location").title = `PDF 目录：${workspace.input_dir}\n数据目录：${workspace.output_dir}`;
   $("#input-policy").textContent = workspace.source_files?.length
     ? "仅处理本资料库指定的 PDF"
-    : "仅处理指定命名的银行 PDF";
+    : "当前目录下的全部 PDF";
   $("#workspace-bar").hidden = false;
   document.title = `BankScanExtractor · ${workspace.name} · 银行流水扫描核对`;
 }
@@ -224,11 +233,7 @@ function renderBankFilter() {
     : "全部银行";
   $("#bank-filter-label").title = names.length ? names.join("、") : "全部银行（可多选）";
 }
-function renderTransactions() {
-  for (const id of selectedRecords.keys()) {
-    const row = data.transactions.find((r) => r.transaction_id === id);
-    if (!row || row.review_status !== "pending") selectedRecords.delete(id);
-  }
+function ledgerTransfers() {
   const transferRows = new Map();
   for (const link of data.links) {
     if (["matched", "confirmed"].includes(link.status)) {
@@ -236,17 +241,22 @@ function renderTransactions() {
       transferRows.set(link.inflow_id, link);
     }
   }
+  return transferRows;
+}
+function filteredLedgerRows() {
   const q = $("#search").value.toLowerCase(),
     dir = $("#direction-filter").value,
     review = $("#review-filter").value,
     refundFilter = $("#refund-filter").value,
     mergeFilter = $("#merge-filter");
   mergeFilter.hidden = !data.transactions.some((r) => r.merged_sources?.length);
+  const matchesAmount = amountPredicate();
   const rows = data.transactions.filter(
     (r) =>
       (review || r.review_status !== "excluded") &&
       (!selectedBanks.size || selectedBanks.has(r.bank_name || "")) &&
       (!dir || r.direction === dir) &&
+      (!matchesAmount || matchesAmount(r.amount)) &&
       (!review || r.review_status === review) &&
       (mergeFilter.value !== "differences" || Object.keys(r.merge_differences || {}).length) &&
       (refundFilter !== "hide_full" || !r.is_cancelled_refund) &&
@@ -258,10 +268,24 @@ function renderTransactions() {
         )),
   );
   rows.sort(compareLedgerRows);
-  const entries = transferEntries(rows, data.links);
-  const max = Math.max(1, Math.ceil(entries.length / 30));
+  return rows;
+}
+function ledgerEntriesHTML(entries, transfers, includeDetails) {
+  return entries.map((e) => e.kind === "transfer-group"
+    ? transferGroupHTML(e, transfers, includeDetails)
+    : ledgerRowHTML(e, transfers)).join("");
+}
+function renderTransactions() {
+  for (const id of selectedRecords.keys()) {
+    const row = data.transactions.find((r) => r.transaction_id === id);
+    if (!row || row.review_status !== "pending") selectedRecords.delete(id);
+  }
+  const transferRows = ledgerTransfers();
+  filteredRows = filteredLedgerRows();
+  const entries = transferEntries(filteredRows, data.links);
+  const max = Math.max(1, Math.ceil(entries.length / ledgerPageSize));
   listPage = Math.min(listPage, max);
-  const pageEntries = entries.slice((listPage - 1) * 30, listPage * 30);
+  const pageEntries = entries.slice((listPage - 1) * ledgerPageSize, listPage * ledgerPageSize);
   displayedRows = pageEntries.flatMap((e) =>
     e.kind === "transfer-group"
       ? expandedTransfers.has(e.key)
@@ -270,16 +294,10 @@ function renderTransactions() {
       : [e],
   );
   $("#transactions").innerHTML = entries.length
-    ? pageEntries
-        .map((e) =>
-          e.kind === "transfer-group"
-            ? transferGroupHTML(e, transferRows)
-            : ledgerRowHTML(e, transferRows),
-        )
-        .join("")
+    ? ledgerEntriesHTML(pageEntries, transferRows)
     : `<tr><td colspan="11">${empty("暂无流水记录")}</td></tr>`;
   $("#result-count").textContent =
-    `共 ${rows.length} 条流水，合并展示为 ${entries.length} 个条目 · 每页 30 个条目`;
+    `共 ${filteredRows.length} 条流水，合并展示为 ${entries.length} 个条目 · 每页 ${ledgerPageSize} 个条目`;
   $("#page-number").textContent = `${listPage} / ${max}`;
   $("#prev").disabled = listPage <= 1;
   $("#next").disabled = listPage >= max;
@@ -289,7 +307,7 @@ function renderTransactions() {
 function ledgerRowHTML(r, transferRows) {
   return `<tr class="${r.is_cancelled_refund ? "cancelled-refund" : r.refund_pair_type === "partial" ? "refund-difference" : transferRows.has(r.transaction_id) ? "bank-transfer" : ""}"><td>${escape(r.transaction_time || "日期待核对")}<small>${escape(r.bank_name)} · 第 ${r.page_number} 页 / 第 ${r.row_index} 行</small></td><td>${escape(r.account_full_name || "户名待核对")}<small>账号：${escape(r.account_number || "待核对")}</small><small>卡号：${escape(r.card_number || "未识别")}</small></td><td class="party-cell"><span class="party-name" title="${escape(r.counterparty || "")}">${escape(r.counterparty || "—")}</span><small title="${escape(r.counterparty_account)}">${escape(r.counterparty_account)}</small></td><td class="amount ${r.direction}">${r.direction === "inflow" ? "+" : r.direction === "outflow" ? "−" : ""}${escape(formatMoney(r.amount) || "待核对")}${moneyMeta(r.amount, r.currency)}</td><td class="balance" title="原始流水记载的交易后卡余额">${balanceText(r)}${moneyMeta(r.balance, r.currency)}</td><td class="summary-cell">${escape(r.summary || "—")}${refundNote(r)}${transferNote(r, transferRows.get(r.transaction_id))}</td><td class="location-cell">${escape(r.transaction_location || "—")}</td>${objectionCell(r)}${objectionCell(r, "explanation")}<td class="review-cell">${reviewCell(r)}</td><td class="review-action-cell"><button class="text-button" data-record="${r.transaction_id}" title="查看原始 PDF；已核对条目仍可打开">核对 →</button></td></tr>`;
 }
-function transferGroupHTML(group, transferRows) {
+function transferGroupHTML(group, transferRows, includeDetails = expandedTransfers.has(group.key)) {
   const open = expandedTransfers.has(group.key);
   const accounts = [...group.accounts.values()];
   const party = (items) => items.map(({row}) =>
@@ -303,7 +321,7 @@ function transferGroupHTML(group, transferRows) {
   ).join("");
   return (
     `<tr class="bank-transfer transfer-group"><td>${escape(group.day)}<small>同日关联转账 · ${group.pairs.length} 笔 · ${group.rows.length} 条原流水</small></td><td>${party(sources.length ? sources : accounts)}</td><td>${destinations.length ? party(destinations) : "同日转入转出相抵"}</td><td class="amount" title="同日各卡转入转出相抵后的净转移金额，中转不重复累计">${formatMoney(group.amount)}${moneyMeta(group.amount, group.currency)}<small>净转移金额</small></td><td>各卡余额<small>展开明细查看</small></td><td>同日同一人的银行卡转账${paths}<small>中转抵销；各笔原流水保留</small></td><td>交易场所见明细</td><td>质证按原流水记录<small>展开后分别填写</small></td><td>说明按原流水记录<small>展开后分别填写</small></td><td class="review-cell">转账关联已确认<small>原流水核对状态见明细</small></td><td class="review-action-cell"><button class="text-button" data-transfer-review="${group.rows[0].transaction_id}" title="查看首笔原页；展开后可逐笔核对">核对 →</button><button class="text-button" data-transfer-group="${key}">${open ? "收起" : "展开"}</button></td></tr>` +
-    (open ? group.rows.map((r) => ledgerRowHTML(r, transferRows)).join("") : "")
+    (includeDetails ? group.rows.map((r) => ledgerRowHTML(r, transferRows)).join("") : "")
   );
 }
 function visibleWarnings(row) {
@@ -452,7 +470,7 @@ function dateLabel(value) {
 function renderHistory() {
   const events = {
     scan_started: "开始扫描",
-    duplicate_skipped: "内容重复，跳过文件",
+    duplicate_skipped: "已处理或内容重复，跳过文件",
     scan_finished: "扫描结束",
     scan_cancelled: "停止识别",
     scan_failed: "扫描失败",
@@ -469,7 +487,7 @@ function renderHistory() {
           ? `${e.pair_type === "partial" ? "部分退款" : "全额退款"} · ${labels[e.status] || e.status} · ${e.refund_id}`
           : e.action === "scan_finished"
             ? `完成 ${e.completed} 页 · 失败 ${e.errors} 页 · 跳过 ${e.skipped} 个文件`
-            : `符合规则 ${e.selected ?? "—"} 个文件`),
+            : `已选择 ${e.selected ?? "—"} 个文件`),
     })),
     ...data.corrections.map((c) => ({
       at: c.at,
@@ -498,6 +516,7 @@ async function refresh() {
 }
 function switchView(view) {
   activeView = view;
+  $("#export").hidden = view === "transactions";
   document
     .querySelectorAll(".view")
     .forEach((el) => (el.hidden = el.id !== "view-" + view));
@@ -727,6 +746,7 @@ document.addEventListener("click", async (event) => {
   if (b.dataset.objection) openObjectionEditor(b.dataset.objection);
   if (b.dataset.explanation) openObjectionEditor(b.dataset.explanation, "explanation");
   if (b.dataset.view) switchView(b.dataset.view);
+  if (b.dataset.scanFile) await startScan(b.dataset.scanFile);
   if (b.dataset.record)
     await openReview(
       data.transactions.find((r) => r.transaction_id === b.dataset.record),
@@ -858,15 +878,16 @@ $("#sidebar-toggle").onclick = () => {
   }
 };
 $("#export").onclick = () => download("transactions");
-$("#start").onclick = async () => {
+$("#start").onclick = () => startScan();
+async function startScan(fileId) {
   try {
-    await api("/api/start", {});
+    await api("/api/start", fileId ? {file_id: fileId} : {});
     $("#notice").hidden = true;
     await poll();
   } catch (e) {
     notice(e.message, true);
   }
-};
+}
 $("#stop").onclick = async () => {
   try {
     await api("/api/stop", {});
@@ -913,15 +934,75 @@ $("#clear-bank-filter").onclick = () => {
   listPage = 1;
   renderTransactions();
 };
-document.addEventListener("click", (event) => {
-  if (!$("#bank-filter").contains(event.target)) $("#bank-filter").open = false;
-});
-$("#bank-filter").addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    $("#bank-filter").open = false;
-    $("#bank-filter-label").focus();
+for (const filter of document.querySelectorAll(".filters details")) {
+  document.addEventListener("click", (event) => {
+    if (!filter.contains(event.target)) filter.open = false;
+  });
+  filter.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      filter.open = false;
+      filter.querySelector("summary").focus();
+    }
+  });
+}
+function amountPredicate() {
+  const mode = $("#amount-mode").value;
+  const range = mode === "range";
+  const min = $("#amount-min"), max = $("#amount-max");
+  min.parentElement.hidden = !mode;
+  max.parentElement.hidden = !range;
+  $("#amount-caption").textContent = range ? "最低金额（含）" : "比较金额";
+  $("#amount-error").textContent = "";
+  $("#amount-label").textContent = "全部金额";
+  if (!mode) return null;
+  const parse = (value) => {
+    const text = value.trim().replaceAll("，", ",");
+    return /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(text) ? moneyCents(text) : null;
+  };
+  const a = parse(min.value), b = range ? parse(max.value) : a;
+  if (a === null || b === null || a > b) {
+    $("#amount-label").textContent = "请检查金额";
+    $("#amount-error").textContent = a !== null && b !== null
+      ? "最低金额不能高于最高金额" : "请输入非负金额，最多两位小数";
+    return () => false;
+  }
+  const op = {gt: ">", ge: "≥", lt: "<", le: "≤"};
+  $("#amount-label").textContent = range
+    ? formatMoney(centsValue(a)) + " 至 " + formatMoney(centsValue(b))
+    : op[mode] + " " + formatMoney(centsValue(a));
+  const compare = {
+    gt: cents => cents > a,
+    ge: cents => cents >= a,
+    lt: cents => cents < a,
+    le: cents => cents <= a,
+    range: cents => cents >= a && cents <= b,
+  }[mode];
+  return (value) => {
+    const raw = moneyCents(value);
+    return raw !== null && compare(raw < 0n ? -raw : raw);
+  };
+}
+function updateAmountFilter() {
+  listPage = 1;
+  renderTransactions();
+}
+$("#amount-mode").onchange = updateAmountFilter;
+$("#amount-min").oninput = $("#amount-max").oninput = updateAmountFilter;
+$("#amount-filter").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || !event.target.matches("input")) return;
+  event.preventDefault();
+  if (event.target === $("#amount-min") && $("#amount-mode").value === "range") {
+    $("#amount-max").focus();
+  } else if (!$("#amount-error").textContent) {
+    $("#amount-filter").open = false;
+    $("#amount-label").focus();
   }
 });
+$("#clear-amount").onclick = () => {
+  $("#amount-mode").value = $("#amount-min").value = $("#amount-max").value = "";
+  updateAmountFilter();
+  $("#amount-filter").open = false;
+};
 $("#prev").onclick = () => {
   listPage--;
   renderTransactions();
@@ -1006,6 +1087,7 @@ async function poll() {
   try {
     const state = await api("/api/status");
     $("#start").disabled = state.running;
+    for (const button of document.querySelectorAll("[data-scan-file]")) button.disabled = state.running;
     $("#stop").disabled = !state.running;
     $("#task-title").textContent = state.running
       ? "本地模型正在工作"

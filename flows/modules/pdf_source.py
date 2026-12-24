@@ -1,14 +1,13 @@
-"""严格筛选文件、计算内容指纹、渲染扫描页。"""
+"""检索当前目录的 PDF、计算内容指纹、渲染扫描页。"""
 from __future__ import annotations
 
 import hashlib
 import re
-from datetime import date
 from pathlib import Path
 
 import pymupdf
 
-NAME_RE = re.compile(r"^(202\d-\d{2}-\d{2})_被告发来银行流水_(.+银行)\.pdf$")
+SCAN_INDEX = "pdf_scan_index.json"
 
 
 def discover(directory: Path, source_files: list[str] | tuple[str, ...] | None = None) -> tuple[list[dict], list[str]]:
@@ -17,7 +16,7 @@ def discover(directory: Path, source_files: list[str] | tuple[str, ...] | None =
     files, ignored = [], []
     if source_files:
         if (not isinstance(source_files, (list, tuple))
-                or any(not isinstance(name, str) or not name or any(c in name for c in '/\\')
+                or any(not isinstance(name, str) or not name or any(c in name for c in '/\\:')
                        or Path(name).suffix.lower() != ".pdf" for name in source_files)
                 or len(set(source_files)) != len(source_files)):
             raise ValueError("指定 PDF 必须为当前输入目录中的独立文件名")
@@ -29,20 +28,13 @@ def discover(directory: Path, source_files: list[str] | tuple[str, ...] | None =
     for path in paths:
         if not path.is_file() or path.suffix.lower() != ".pdf":
             continue
-        match = NAME_RE.fullmatch(path.name)
-        try:
-            valid = match is not None and date.fromisoformat(match[1]) is not None
-        except ValueError:
-            valid = False
-        if not valid and not source_files:
+        if path.resolve().parent != directory.resolve():
             ignored.append(path.name)
             continue
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        bank = match[2] if valid else ""
-        if not bank:
-            bank_match = re.search(r"_([^_]+银行)(?:流水)?\.pdf$", path.name, re.IGNORECASE)
-            bank = bank_match[1] if bank_match else ""
+        bank_match = re.search(r"(?:^|_)([^_]+银行)(?:流水)?\.pdf$", path.name, re.IGNORECASE)
+        bank = bank_match[1] if bank_match else ""
         files.append({"file_id": digest, "name": path.name, "bank_name": bank,
                       "size": path.stat().st_size, "path": path})
     return files, ignored

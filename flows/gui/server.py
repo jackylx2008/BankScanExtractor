@@ -84,7 +84,8 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                     self.send(200, {"app": "BankScanExtractor", "instance_id": instance_id})
                 elif url.path in ("/", "/index.html"):
                     self.send(200, (ASSETS / "index.html").read_text(encoding="utf-8").replace("__API_TOKEN__", token), "text/html; charset=utf-8")
-                elif url.path in ("/app.js", "/money-display.js", "/page-review.js", "/objection-editor.js", "/style.css"):
+                elif url.path in ("/app.js", "/money-display.js", "/page-review.js", "/objection-editor.js",
+                                  "/ledger-export.js", "/exceljs.bare.min.js", "/style.css"):
                     self.send(200, (ASSETS / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8" if url.path.endswith(".js") else "text/css; charset=utf-8")
                 elif url.path == "/api/status":
                     self.send(200, workflow.status())
@@ -131,14 +132,14 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 32_000_000 if self.path == "/api/objections" else 1_000_000 if self.path == "/api/objection-ai" else 100_000
+                limit = 32_000_000 if self.path in ("/api/objections", "/api/export") else 1_000_000 if self.path == "/api/objection-ai" else 100_000
                 if not 0 <= length <= limit:
                     raise ValueError("请求过大")
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise ValueError("请求格式错误")
                 if self.path == "/api/start":
-                    workflow.start()
+                    workflow.start(body.get("file_id"))
                 elif self.path == "/api/stop":
                     workflow.stop()
                 elif self.path == "/api/open-workspace":
@@ -151,6 +152,21 @@ def create_server(workflow: ScanWorkflow, port: int = 8765, instance_id: str | N
                     return
                 elif self.path == "/api/edit":
                     self.send(200, repo.edit(body["transaction_id"], body["changes"], int(body["revision"]), body.get("verified") is True))
+                    return
+                elif self.path == "/api/export":
+                    ids = body.get("ids")
+                    kind = body.get("format")
+                    if kind not in ("objections", "jsonl") or not isinstance(ids, list) or not ids:
+                        raise ValueError("请选择导出类型和有效流水")
+                    if not all(isinstance(key, str) for key in ids) or len(set(ids)) != len(ids):
+                        raise ValueError("导出流水标识无效或重复")
+                    rows = repo.export_rows(ids)
+                    if kind == "objections":
+                        content = objection_excel(rows)
+                        self.send(200, content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "objections.xlsx")
+                    else:
+                        content = "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in rows)
+                        self.send(200, content, "application/x-ndjson; charset=utf-8", "transactions.jsonl")
                     return
                 elif self.path == "/api/objection":
                     self.send(200, repo.edit_objection(body["transaction_id"], body["text"], int(body["revision"])))

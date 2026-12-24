@@ -23,6 +23,8 @@ tmp/
 test-results/
 playwright-report/
 *.pdf
+pdf_scan_index.json
+pdf_scan_index.json.tmp
 *.jsonl
 pytest-cache-files-*/
 .runtime/
